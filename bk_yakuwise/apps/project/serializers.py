@@ -53,6 +53,10 @@ class ClienteSerializer(serializers.ModelSerializer):
 
 
 class ProyectoSerializer(serializers.ModelSerializer):
+    nombre_cliente = serializers.CharField(
+        source='id_cliente.nombre_cliente', read_only=True
+    )
+
     class Meta:
         model = Proyecto
         fields = '__all__'

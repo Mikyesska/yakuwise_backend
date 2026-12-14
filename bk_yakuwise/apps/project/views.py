@@ -79,7 +79,13 @@ class ProyectoViewSet(viewsets.ModelViewSet):
     ]
     filterset_fields = ['estado', 'id_cliente']
     search_fields = ['nombre_proyecto', 'id_cliente__nombre_cliente']
-    ordering_fields = ['id_proyecto', 'nombre_proyecto', 'estado', 'fecha_creacion']
+    ordering_fields = [
+        'id_proyecto',
+        'nombre_proyecto',
+        'estado',
+        'fecha_creacion',
+        'id_cliente__nombre_cliente',
+    ]
     authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination

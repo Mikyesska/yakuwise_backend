@@ -38,6 +38,24 @@ class TipoParametroSerializer(serializers.ModelSerializer):
         model = TipoParametro
         fields = '__all__'
 
+    def validate_nombre_tipo_parametro(self, value):
+        """Evita nombres duplicados, sin distinguir mayúsculas ni espacios extra."""
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError(
+                'El nombre del tipo de parámetro es requerido.'
+            )
+
+        duplicados = TipoParametro.objects.filter(nombre_tipo_parametro__iexact=nombre)
+        if self.instance is not None:
+            duplicados = duplicados.exclude(pk=self.instance.pk)
+        if duplicados.exists():
+            raise serializers.ValidationError(
+                'Ya existe un tipo de parámetro con este nombre.'
+            )
+
+        return nombre
+
 
 class UnidadMedidaSerializer(serializers.ModelSerializer):
     class Meta:

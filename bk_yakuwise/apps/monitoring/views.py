@@ -54,6 +54,17 @@ class HorarioMonitoreoViewSet(viewsets.ModelViewSet):
 class TipoParametroViewSet(viewsets.ModelViewSet):
     queryset = TipoParametro.objects.all()
     serializer_class = TipoParametroSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado']
+    search_fields = ['nombre_tipo_parametro']
+    ordering_fields = ['id_tipo_parametro', 'nombre_tipo_parametro', 'estado']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
 
 
 class UnidadMedidaViewSet(viewsets.ModelViewSet):

@@ -110,8 +110,34 @@ class TipoPlantaViewSet(viewsets.ModelViewSet):
 
 
 class ParametroViewSet(viewsets.ModelViewSet):
-    queryset = Parametro.objects.all()
+    queryset = Parametro.objects.select_related(
+        'id_unidad_medida', 'id_tipo_parametro'
+    ).all()
     serializer_class = ParametroSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado', 'id_unidad_medida', 'id_tipo_parametro']
+    search_fields = [
+        'nombre_parametro',
+        'abreviatura',
+        'id_unidad_medida__nombre_unidad_medida',
+        'id_unidad_medida__abreviatura',
+        'id_tipo_parametro__nombre_tipo_parametro',
+    ]
+    ordering_fields = [
+        'id_parametro',
+        'nombre_parametro',
+        'abreviatura',
+        'id_unidad_medida__abreviatura',
+        'id_tipo_parametro__nombre_tipo_parametro',
+        'estado',
+    ]
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
 
 
 class PlantaViewSet(viewsets.ModelViewSet):

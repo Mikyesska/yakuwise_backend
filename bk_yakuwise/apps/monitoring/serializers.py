@@ -133,9 +133,56 @@ class TipoPlantaSerializer(serializers.ModelSerializer):
 
 
 class ParametroSerializer(serializers.ModelSerializer):
+    nombre_unidad_medida = serializers.CharField(
+        source='id_unidad_medida.nombre_unidad_medida', read_only=True
+    )
+    abreviatura_unidad_medida = serializers.CharField(
+        source='id_unidad_medida.abreviatura', read_only=True
+    )
+    nombre_tipo_parametro = serializers.CharField(
+        source='id_tipo_parametro.nombre_tipo_parametro', read_only=True
+    )
+
     class Meta:
         model = Parametro
         fields = '__all__'
+        # La unicidad del nombre se valida abajo sin distinguir mayúsculas
+        extra_kwargs = {'nombre_parametro': {'validators': []}}
+
+    def _excluir_actual(self, queryset):
+        if self.instance is not None:
+            return queryset.exclude(pk=self.instance.pk)
+        return queryset
+
+    def validate_nombre_parametro(self, value):
+        """Evita nombres duplicados, sin distinguir mayúsculas ni espacios extra."""
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError('El nombre del parámetro es requerido.')
+
+        duplicados = self._excluir_actual(
+            Parametro.objects.filter(nombre_parametro__iexact=nombre)
+        )
+        if duplicados.exists():
+            raise serializers.ValidationError('Ya existe un parámetro con este nombre.')
+
+        return nombre
+
+    def validate_abreviatura(self, value):
+        """Es opcional; si se envía no puede repetirse. Distingue mayúsculas."""
+        abreviatura = ' '.join((value or '').split())
+        if not abreviatura:
+            return None
+
+        duplicados = self._excluir_actual(
+            Parametro.objects.filter(abreviatura=abreviatura)
+        )
+        if duplicados.exists():
+            raise serializers.ValidationError(
+                'Ya existe un parámetro con esta abreviatura.'
+            )
+
+        return abreviatura
 
 
 class PlantaSerializer(serializers.ModelSerializer):

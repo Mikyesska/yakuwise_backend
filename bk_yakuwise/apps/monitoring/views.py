@@ -59,6 +59,22 @@ class TipoParametroViewSet(viewsets.ModelViewSet):
 class UnidadMedidaViewSet(viewsets.ModelViewSet):
     queryset = UnidadMedida.objects.all()
     serializer_class = UnidadMedidaSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado']
+    search_fields = ['nombre_unidad_medida', 'abreviatura']
+    ordering_fields = [
+        'id_unidad_medida',
+        'nombre_unidad_medida',
+        'abreviatura',
+        'estado',
+    ]
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
 
 
 class TipoErrorViewSet(viewsets.ModelViewSet):

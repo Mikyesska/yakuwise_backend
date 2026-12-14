@@ -44,6 +44,45 @@ class UnidadMedidaSerializer(serializers.ModelSerializer):
         model = UnidadMedida
         fields = '__all__'
 
+    def _excluir_actual(self, queryset):
+        if self.instance is not None:
+            return queryset.exclude(pk=self.instance.pk)
+        return queryset
+
+    def validate_nombre_unidad_medida(self, value):
+        """Evita nombres duplicados, sin distinguir mayúsculas ni espacios extra."""
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError(
+                'El nombre de la unidad de medida es requerido.'
+            )
+
+        duplicados = self._excluir_actual(
+            UnidadMedida.objects.filter(nombre_unidad_medida__iexact=nombre)
+        )
+        if duplicados.exists():
+            raise serializers.ValidationError(
+                'Ya existe una unidad de medida con este nombre.'
+            )
+
+        return nombre
+
+    def validate_abreviatura(self, value):
+        """Evita abreviaturas duplicadas. Distingue mayúsculas (mS no es ms)."""
+        abreviatura = ' '.join(value.split())
+        if not abreviatura:
+            raise serializers.ValidationError('La abreviatura es requerida.')
+
+        duplicados = self._excluir_actual(
+            UnidadMedida.objects.filter(abreviatura=abreviatura)
+        )
+        if duplicados.exists():
+            raise serializers.ValidationError(
+                'Ya existe una unidad de medida con esta abreviatura.'
+            )
+
+        return abreviatura
+
 
 class TipoErrorSerializer(serializers.ModelSerializer):
     class Meta:

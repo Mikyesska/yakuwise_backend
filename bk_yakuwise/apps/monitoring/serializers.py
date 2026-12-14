@@ -1,3 +1,5 @@
+import re
+
 from rest_framework import serializers
 
 from .models import (
@@ -58,13 +60,17 @@ class TipoPlantaSerializer(serializers.ModelSerializer):
         """Evita nombres duplicados, sin distinguir mayúsculas ni espacios extra."""
         nombre = ' '.join(value.split())
         if not nombre:
-            raise serializers.ValidationError('El nombre del tipo de planta es requerido.')
+            raise serializers.ValidationError(
+                'El nombre del tipo de planta es requerido.'
+            )
 
         duplicados = TipoPlanta.objects.filter(nombre_tipo_planta__iexact=nombre)
         if self.instance is not None:
             duplicados = duplicados.exclude(pk=self.instance.pk)
         if duplicados.exists():
-            raise serializers.ValidationError('Ya existe un tipo de planta con este nombre.')
+            raise serializers.ValidationError(
+                'Ya existe un tipo de planta con este nombre.'
+            )
 
         return nombre
 
@@ -76,9 +82,67 @@ class ParametroSerializer(serializers.ModelSerializer):
 
 
 class PlantaSerializer(serializers.ModelSerializer):
+    nombre_tipo_planta = serializers.CharField(
+        source='tipo_planta.nombre_tipo_planta', read_only=True
+    )
+    nombre_proyecto = serializers.CharField(
+        source='proyecto.nombre_proyecto', read_only=True
+    )
+
     class Meta:
         model = Planta
         fields = '__all__'
+
+    def validate_nombre_planta(self, value):
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError(
+                'El nombre de la planta es requerido.'
+            )
+        return nombre
+
+    def validate_abreviatura_planta(self, value):
+        abreviatura = value.strip().upper()
+        if not abreviatura:
+            raise serializers.ValidationError('La abreviatura es requerida.')
+        if not re.fullmatch(r'[A-Z0-9-]+', abreviatura):
+            raise serializers.ValidationError(
+                'La abreviatura solo admite letras, números y guiones.'
+            )
+
+        duplicados = Planta.objects.filter(abreviatura_planta__iexact=abreviatura)
+        if self.instance is not None:
+            duplicados = duplicados.exclude(pk=self.instance.pk)
+        if duplicados.exists():
+            raise serializers.ValidationError(
+                'Ya existe una planta con esta abreviatura.'
+            )
+
+        return abreviatura
+
+    def validate(self, data):
+        """Evita dos plantas con el mismo nombre dentro de un mismo proyecto."""
+        nombre = data.get(
+            'nombre_planta', getattr(self.instance, 'nombre_planta', None)
+        )
+        proyecto = data.get('proyecto', getattr(self.instance, 'proyecto', None))
+
+        if nombre and proyecto:
+            duplicados = Planta.objects.filter(
+                nombre_planta__iexact=nombre, proyecto=proyecto
+            )
+            if self.instance is not None:
+                duplicados = duplicados.exclude(pk=self.instance.pk)
+            if duplicados.exists():
+                raise serializers.ValidationError(
+                    {
+                        'nombre_planta': [
+                            'Ya existe una planta con este nombre en el proyecto.'
+                        ]
+                    }
+                )
+
+        return data
 
 
 class EtapaSerializer(serializers.ModelSerializer):

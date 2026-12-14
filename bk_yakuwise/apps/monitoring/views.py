@@ -88,8 +88,32 @@ class ParametroViewSet(viewsets.ModelViewSet):
 
 
 class PlantaViewSet(viewsets.ModelViewSet):
-    queryset = Planta.objects.all()
+    queryset = Planta.objects.select_related('tipo_planta', 'proyecto').all()
     serializer_class = PlantaSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado', 'tipo_planta', 'proyecto']
+    search_fields = [
+        'nombre_planta',
+        'abreviatura_planta',
+        'tipo_planta__nombre_tipo_planta',
+        'proyecto__nombre_proyecto',
+    ]
+    ordering_fields = [
+        'id_planta',
+        'nombre_planta',
+        'abreviatura_planta',
+        'tipo_planta__nombre_tipo_planta',
+        'proyecto__nombre_proyecto',
+        'estado',
+        'fecha_creacion',
+    ]
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
 
 
 class EtapaViewSet(viewsets.ModelViewSet):

@@ -54,6 +54,20 @@ class TipoPlantaSerializer(serializers.ModelSerializer):
         model = TipoPlanta
         fields = '__all__'
 
+    def validate_nombre_tipo_planta(self, value):
+        """Evita nombres duplicados, sin distinguir mayúsculas ni espacios extra."""
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError('El nombre del tipo de planta es requerido.')
+
+        duplicados = TipoPlanta.objects.filter(nombre_tipo_planta__iexact=nombre)
+        if self.instance is not None:
+            duplicados = duplicados.exclude(pk=self.instance.pk)
+        if duplicados.exists():
+            raise serializers.ValidationError('Ya existe un tipo de planta con este nombre.')
+
+        return nombre
+
 
 class ParametroSerializer(serializers.ModelSerializer):
     class Meta:

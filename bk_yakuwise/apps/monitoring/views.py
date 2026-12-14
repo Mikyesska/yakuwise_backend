@@ -1,4 +1,9 @@
-from rest_framework import viewsets
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters, viewsets
+from rest_framework.authentication import SessionAuthentication, TokenAuthentication
+from rest_framework.permissions import IsAuthenticated
+
+from apps.security.views import CustomPagination
 
 from .models import (
     AccionCorrectiva,
@@ -64,6 +69,17 @@ class TipoErrorViewSet(viewsets.ModelViewSet):
 class TipoPlantaViewSet(viewsets.ModelViewSet):
     queryset = TipoPlanta.objects.all()
     serializer_class = TipoPlantaSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado']
+    search_fields = ['nombre_tipo_planta']
+    ordering_fields = ['id_tipo_planta', 'nombre_tipo_planta', 'estado']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
 
 
 class ParametroViewSet(viewsets.ModelViewSet):

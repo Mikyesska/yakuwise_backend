@@ -304,9 +304,7 @@ class PlantaSerializer(serializers.ModelSerializer):
     def validate_nombre_planta(self, value):
         nombre = ' '.join(value.split())
         if not nombre:
-            raise serializers.ValidationError(
-                'El nombre de la planta es requerido.'
-            )
+            raise serializers.ValidationError('El nombre de la planta es requerido.')
         return nombre
 
     def validate_abreviatura_planta(self, value):

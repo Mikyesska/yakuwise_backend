@@ -1,5 +1,6 @@
 from django.db import transaction
 from django.db.models import ProtectedError
+from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
@@ -259,6 +260,107 @@ class PlantaViewSet(viewsets.ModelViewSet):
     authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
+
+    @action(detail=True, methods=['get'])
+    def flujo(self, request, pk=None):
+        """Planta con etapas → puntos de muestreo → parámetros, en una respuesta."""
+        planta = get_object_or_404(
+            Planta.objects.select_related('tipo_planta', 'proyecto'), pk=pk
+        )
+        etapas = list(planta.etapas.order_by('orden', 'id_etapa'))
+        puntos = PuntoMuestreo.objects.filter(id_etapa__in=etapas).order_by(
+            'orden', 'id_punto_muestreo'
+        )
+        limites = LimiteParametro.objects.filter(
+            id_punto_muestreo__in=puntos
+        ).select_related('id_parametro__id_unidad_medida', 'id_norma')
+        asignaciones = (
+            ParametroPuntoMuestreo.objects.filter(id_punto_muestreo__in=puntos)
+            .select_related(
+                'id_parametro__id_unidad_medida', 'id_frecuencia', 'id_horario'
+            )
+            .order_by('id_horario__hora')
+        )
+
+        # parametros[id_punto][id_parametro] = fila del panel
+        parametros = {}
+
+        def fila(punto_id, parametro):
+            filas = parametros.setdefault(punto_id, {})
+            if parametro.pk not in filas:
+                filas[parametro.pk] = {
+                    'id_parametro': parametro.pk,
+                    'nombre_parametro': parametro.nombre_parametro,
+                    'abreviatura': parametro.abreviatura,
+                    'abreviatura_unidad_medida': parametro.id_unidad_medida.abreviatura,
+                    'limite': None,
+                    'horarios': [],
+                }
+            return filas[parametro.pk]
+
+        def decimal(valor):
+            return None if valor is None else str(valor)
+
+        for limite in limites:
+            fila(limite.id_punto_muestreo_id, limite.id_parametro)['limite'] = {
+                'id_limite_parametro': limite.pk,
+                'limite_inferior': decimal(limite.limite_inferior),
+                'limite_superior': decimal(limite.limite_superior),
+                'id_norma': limite.id_norma_id,
+                'fuente': limite.fuente,
+                'fuente_display': limite.fuente_display,
+            }
+        for asignacion in asignaciones:
+            fila(asignacion.id_punto_muestreo_id, asignacion.id_parametro)[
+                'horarios'
+            ].append(
+                {
+                    'id_parametro_punto_muestreo': asignacion.pk,
+                    'id_frecuencia': asignacion.id_frecuencia_id,
+                    'nombre_frecuencia': asignacion.id_frecuencia.nombre_frecuencia,
+                    'abreviatura_frecuencia': asignacion.id_frecuencia.abreviatura,
+                    'id_horario': asignacion.id_horario_id,
+                    'nombre_horario': asignacion.id_horario.nombre_horario,
+                    'hora': asignacion.id_horario.hora.strftime('%H:%M'),
+                }
+            )
+
+        puntos_por_etapa = {}
+        for punto in puntos:
+            puntos_por_etapa.setdefault(punto.id_etapa_id, []).append(
+                {
+                    'id_punto_muestreo': punto.pk,
+                    'nombre_punto_muestreo': punto.nombre_punto_muestreo,
+                    'orden': punto.orden,
+                    'estado': punto.estado,
+                    'parametros': sorted(
+                        parametros.get(punto.pk, {}).values(),
+                        key=lambda p: p['nombre_parametro'].lower(),
+                    ),
+                }
+            )
+
+        return Response(
+            {
+                'id_planta': planta.pk,
+                'nombre_planta': planta.nombre_planta,
+                'abreviatura_planta': planta.abreviatura_planta,
+                'nombre_tipo_planta': planta.tipo_planta.nombre_tipo_planta,
+                'nombre_proyecto': planta.proyecto.nombre_proyecto,
+                'estado': planta.estado,
+                'etapas': [
+                    {
+                        'id_etapa': etapa.pk,
+                        'nombre_etapa': etapa.nombre_etapa,
+                        'orden': etapa.orden,
+                        'estado': etapa.estado,
+                        'imagen_etapa': etapa.imagen_etapa,
+                        'puntos': puntos_por_etapa.get(etapa.pk, []),
+                    }
+                    for etapa in etapas
+                ],
+            }
+        )
 
 
 class EtapaViewSet(viewsets.ModelViewSet):

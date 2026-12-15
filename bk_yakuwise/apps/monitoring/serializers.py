@@ -354,9 +354,45 @@ class PlantaSerializer(serializers.ModelSerializer):
 
 
 class EtapaSerializer(serializers.ModelSerializer):
+    nombre_planta = serializers.CharField(
+        source='id_planta.nombre_planta', read_only=True
+    )
+
     class Meta:
         model = Etapa
         fields = '__all__'
+        # La unicidad (planta, nombre) se valida abajo sin distinguir mayúsculas
+        validators = []
+
+    def validate_nombre_etapa(self, value):
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError('El nombre de la etapa es requerido.')
+        return nombre
+
+    def validate_orden(self, value):
+        if value < 1:
+            raise serializers.ValidationError('El orden debe ser mayor o igual a 1.')
+        return value
+
+    def validate(self, data):
+        nombre = data.get('nombre_etapa', getattr(self.instance, 'nombre_etapa', None))
+        planta = data.get('id_planta', getattr(self.instance, 'id_planta', None))
+        if nombre and planta:
+            duplicados = Etapa.objects.filter(
+                nombre_etapa__iexact=nombre, id_planta=planta
+            )
+            if self.instance is not None:
+                duplicados = duplicados.exclude(pk=self.instance.pk)
+            if duplicados.exists():
+                raise serializers.ValidationError(
+                    {
+                        'nombre_etapa': [
+                            'Ya existe una etapa con este nombre en la planta.'
+                        ]
+                    }
+                )
+        return data
 
 
 class PuntoMuestreoSerializer(serializers.ModelSerializer):

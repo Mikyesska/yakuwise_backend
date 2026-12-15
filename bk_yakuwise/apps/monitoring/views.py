@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
@@ -43,6 +44,33 @@ from .serializers import (
     TipoPlantaSerializer,
     UnidadMedidaSerializer,
 )
+
+
+def eliminar_puntos_muestreo(puntos):
+    """Elimina puntos de muestreo con sus límites y horarios asignados.
+
+    Devuelve un Response de error si alguno ya tiene mediciones registradas
+    (Monitoreo cuelga de ParametroPuntoMuestreo con CASCADE y se perderían);
+    si no, elimina todo en una transacción y devuelve None.
+    """
+    if Monitoreo.objects.filter(
+        id_parametro_punto_muestreo__id_punto_muestreo__in=puntos
+    ).exists():
+        return Response(
+            {
+                'error': (
+                    'No se puede eliminar: ya tiene mediciones registradas '
+                    'en sus puntos de muestreo.'
+                )
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    with transaction.atomic():
+        # LimiteParametro protege al punto (PROTECT): se borra primero
+        LimiteParametro.objects.filter(id_punto_muestreo__in=puntos).delete()
+        ParametroPuntoMuestreo.objects.filter(id_punto_muestreo__in=puntos).delete()
+        PuntoMuestreo.objects.filter(pk__in=puntos).delete()
+    return None
 
 
 class FrecuenciaMonitoreoViewSet(viewsets.ModelViewSet):
@@ -232,8 +260,35 @@ class PlantaViewSet(viewsets.ModelViewSet):
 
 
 class EtapaViewSet(viewsets.ModelViewSet):
-    queryset = Etapa.objects.all()
+    queryset = Etapa.objects.select_related('id_planta').all()
     serializer_class = EtapaSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado', 'id_planta']
+    search_fields = ['nombre_etapa', 'id_planta__nombre_planta']
+    ordering_fields = [
+        'id_etapa',
+        'nombre_etapa',
+        'orden',
+        'id_planta__nombre_planta',
+        'estado',
+    ]
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
+
+    def destroy(self, request, *args, **kwargs):
+        """Elimina la etapa junto con sus puntos de muestreo, límites y horarios."""
+        etapa = self.get_object()
+        puntos = list(etapa.puntos_muestreo.values_list('pk', flat=True))
+        error = eliminar_puntos_muestreo(puntos)
+        if error:
+            return error
+        etapa.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class PuntoMuestreoViewSet(viewsets.ModelViewSet):

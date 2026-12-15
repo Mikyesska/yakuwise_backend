@@ -60,6 +60,23 @@ class FrecuenciaMonitoreoViewSet(viewsets.ModelViewSet):
 class HorarioMonitoreoViewSet(viewsets.ModelViewSet):
     queryset = HorarioMonitoreo.objects.all()
     serializer_class = HorarioMonitoreoSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado']
+    search_fields = ['nombre_horario', 'abreviatura_horario', 'descripcion_horario']
+    ordering_fields = [
+        'id_horario',
+        'nombre_horario',
+        'abreviatura_horario',
+        'hora',
+        'estado',
+    ]
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
 
 
 class TipoParametroViewSet(viewsets.ModelViewSet):

@@ -68,6 +68,44 @@ class HorarioMonitoreoSerializer(serializers.ModelSerializer):
         model = HorarioMonitoreo
         fields = '__all__'
 
+    def _excluir_actual(self, queryset):
+        if self.instance is not None:
+            return queryset.exclude(pk=self.instance.pk)
+        return queryset
+
+    def validate_nombre_horario(self, value):
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError('El nombre del horario es requerido.')
+        duplicados = self._excluir_actual(
+            HorarioMonitoreo.objects.filter(nombre_horario__iexact=nombre)
+        )
+        if duplicados.exists():
+            raise serializers.ValidationError('Ya existe un horario con este nombre.')
+        return nombre
+
+    def validate_abreviatura_horario(self, value):
+        abreviatura = ' '.join(value.split())
+        if not abreviatura:
+            raise serializers.ValidationError('La abreviatura es requerida.')
+        duplicados = self._excluir_actual(
+            HorarioMonitoreo.objects.filter(abreviatura_horario__iexact=abreviatura)
+        )
+        if duplicados.exists():
+            raise serializers.ValidationError(
+                'Ya existe un horario con esta abreviatura.'
+            )
+        return abreviatura
+
+    def validate_hora(self, value):
+        duplicados = self._excluir_actual(HorarioMonitoreo.objects.filter(hora=value))
+        if duplicados.exists():
+            raise serializers.ValidationError('Ya existe un horario con esta hora.')
+        return value
+
+    def validate_descripcion_horario(self, value):
+        return (value or '').strip()
+
 
 class TipoParametroSerializer(serializers.ModelSerializer):
     class Meta:

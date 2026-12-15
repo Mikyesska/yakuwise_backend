@@ -129,22 +129,6 @@
   },
   {
     "model": "security.rolmenus",
-    "pk": 17,
-    "fields": {
-      "id_rol": 1,
-      "id_menu": 17
-    }
-  },
-  {
-    "model": "security.rolmenus",
-    "pk": 18,
-    "fields": {
-      "id_rol": 1,
-      "id_menu": 18
-    }
-  },
-  {
-    "model": "security.rolmenus",
     "pk": 19,
     "fields": {
       "id_rol": 1,

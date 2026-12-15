@@ -1,0 +1,22 @@
+[
+  {
+    "model": "monitoring.norma",
+    "pk": 1,
+    "fields": {
+      "nombre_norma": "DS N° 004-2017-MINAM",
+      "abreviatura": "ECA",
+      "descripcion": "Estándares de Calidad Ambiental para agua",
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.norma",
+    "pk": 2,
+    "fields": {
+      "nombre_norma": "DS N° 003-2010-MINAM",
+      "abreviatura": "LMP",
+      "descripcion": "Límites Máximos Permisibles para efluentes de PTAR domésticas o municipales",
+      "estado": true
+    }
+  }
+]

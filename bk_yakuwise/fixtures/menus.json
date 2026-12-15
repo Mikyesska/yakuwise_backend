@@ -200,34 +200,8 @@
     "fields": {
       "nivel": 1,
       "orden": 9,
-      "ruta": "/api/monitoreo/etapas",
-      "nombre_menu": "Etapas",
-      "id_modulo": 3,
-      "id_depende": null,
-      "estado": true
-    }
-  },
-  {
-    "model": "security.menus",
-    "pk": 17,
-    "fields": {
-      "nivel": 1,
-      "orden": 10,
-      "ruta": "/api/monitoreo/puntos-muestreo",
-      "nombre_menu": "Puntos de muestreo",
-      "id_modulo": 3,
-      "id_depende": null,
-      "estado": true
-    }
-  },
-  {
-    "model": "security.menus",
-    "pk": 18,
-    "fields": {
-      "nivel": 1,
-      "orden": 11,
-      "ruta": "/api/monitoreo/parametros-punto-muestreo",
-      "nombre_menu": "Parametros de punto muestreo",
+      "ruta": "/api/monitoreo/normas",
+      "nombre_menu": "Normas",
       "id_modulo": 3,
       "id_depende": null,
       "estado": true
@@ -238,7 +212,7 @@
     "pk": 19,
     "fields": {
       "nivel": 1,
-      "orden": 12,
+      "orden": 10,
       "ruta": "/api/monitoreo/monitoreos",
       "nombre_menu": "Monitoreos",
       "id_modulo": 3,

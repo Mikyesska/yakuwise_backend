@@ -33,6 +33,7 @@ Backend Django + Django Rest Framework para el proyecto Yakuwise.
    - `python manage.py loaddata fixtures/etapa.json`
    - `python manage.py loaddata fixtures/punto_muestreo.json`
    - `python manage.py loaddata fixtures/parametros.json`
+   - `python manage.py loaddata fixtures/normas.json`
    - `python manage.py loaddata fixtures/limite_parametro.json`
 8. Ejecutar servidor: `python manage.py runserver`
 

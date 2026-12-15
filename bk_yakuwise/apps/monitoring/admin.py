@@ -7,6 +7,7 @@ from .models import (
     FrecuenciaMonitoreo,
     HorarioMonitoreo,
     Monitoreo,
+    Norma,
     Parametro,
     ParametroPuntoMuestreo,
     Planta,
@@ -24,6 +25,7 @@ admin.site.register(Etapa)
 admin.site.register(FrecuenciaMonitoreo)
 admin.site.register(HorarioMonitoreo)
 admin.site.register(Monitoreo)
+admin.site.register(Norma)
 admin.site.register(ParametroPuntoMuestreo)
 admin.site.register(PuntoMuestreo)
 admin.site.register(Parametro)

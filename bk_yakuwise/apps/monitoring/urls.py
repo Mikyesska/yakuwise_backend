@@ -8,6 +8,7 @@ from .views import (
     HorarioMonitoreoViewSet,
     LimiteParametroViewSet,
     MonitoreoViewSet,
+    NormaViewSet,
     ParametroPuntoMuestreoViewSet,
     ParametroViewSet,
     PlantaViewSet,
@@ -21,6 +22,7 @@ from .views import (
 router = DefaultRouter()
 router.register(r'frecuencias-monitoreo', FrecuenciaMonitoreoViewSet)
 router.register(r'horarios-monitoreo', HorarioMonitoreoViewSet)
+router.register(r'normas', NormaViewSet)
 router.register(r'tipos-parametro', TipoParametroViewSet)
 router.register(r'unidades-medida', UnidadMedidaViewSet)
 router.register(r'tipos-error', TipoErrorViewSet)

@@ -10,6 +10,7 @@ from .models import (
     HorarioMonitoreo,
     LimiteParametro,
     Monitoreo,
+    Norma,
     Parametro,
     ParametroPuntoMuestreo,
     Planta,
@@ -104,6 +105,35 @@ class HorarioMonitoreoSerializer(serializers.ModelSerializer):
         return value
 
     def validate_descripcion_horario(self, value):
+        return (value or '').strip()
+
+
+class NormaSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Norma
+        fields = '__all__'
+
+    def validate_nombre_norma(self, value):
+        """Evita nombres duplicados, sin distinguir mayúsculas ni espacios extra."""
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError('El nombre de la norma es requerido.')
+
+        duplicados = Norma.objects.filter(nombre_norma__iexact=nombre)
+        if self.instance is not None:
+            duplicados = duplicados.exclude(pk=self.instance.pk)
+        if duplicados.exists():
+            raise serializers.ValidationError('Ya existe una norma con este nombre.')
+
+        return nombre
+
+    def validate_abreviatura(self, value):
+        abreviatura = ' '.join(value.split())
+        if not abreviatura:
+            raise serializers.ValidationError('La abreviatura es requerida.')
+        return abreviatura
+
+    def validate_descripcion(self, value):
         return (value or '').strip()
 
 

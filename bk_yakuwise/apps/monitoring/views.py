@@ -1,7 +1,9 @@
+from django.db.models import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework import filters, viewsets
+from rest_framework import filters, status, viewsets
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
 
 from apps.security.views import CustomPagination
 
@@ -13,6 +15,7 @@ from .models import (
     HorarioMonitoreo,
     LimiteParametro,
     Monitoreo,
+    Norma,
     Parametro,
     ParametroPuntoMuestreo,
     Planta,
@@ -30,6 +33,7 @@ from .serializers import (
     HorarioMonitoreoSerializer,
     LimiteParametroSerializer,
     MonitoreoSerializer,
+    NormaSerializer,
     ParametroPuntoMuestreoSerializer,
     ParametroSerializer,
     PlantaSerializer,
@@ -77,6 +81,36 @@ class HorarioMonitoreoViewSet(viewsets.ModelViewSet):
     authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
+
+
+class NormaViewSet(viewsets.ModelViewSet):
+    queryset = Norma.objects.all()
+    serializer_class = NormaSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado']
+    search_fields = ['nombre_norma', 'abreviatura', 'descripcion']
+    ordering_fields = ['id_norma', 'nombre_norma', 'abreviatura', 'estado']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {
+                    'error': (
+                        'No se puede eliminar: la norma es fuente de límites '
+                        'registrados. Puede desactivarla.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
 
 class TipoParametroViewSet(viewsets.ModelViewSet):

@@ -298,13 +298,27 @@ class PuntoMuestreo(models.Model):
         return f"{self.id_etapa} – {self.nombre_punto_muestreo}"
 
 
+# Modelo norma: normativa que respalda los límites (ECA, LMP, etc.)
+class Norma(models.Model):
+    id_norma = models.AutoField(primary_key=True)
+    nombre_norma = models.CharField(max_length=150)
+    # Se puede repetir: hay varias normas LMP según el sector
+    abreviatura = models.CharField(max_length=20)
+    descripcion = models.TextField(blank=True)
+    estado = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = 'norma'
+        verbose_name = "Norma"
+        verbose_name_plural = "Normas"
+        ordering = ['id_norma']
+
+    def __str__(self):
+        return f"{self.abreviatura} – {self.nombre_norma}"
+
+
 # Modelo LimiteParametro: rango permisible de un parámetro en un punto de muestreo.
 class LimiteParametro(models.Model):
-    class Fuente(models.TextChoices):
-        ECA = "ECA", "ECA – DS N° 004-2017-MINAM"
-        LMP = "LMP", "LMP – DS N° 003-2010-MINAM"
-        TECNICO = "TEC", "Técnico-operativo de la planta"
-
     id_limite_parametro = models.AutoField(primary_key=True)
     id_parametro = models.ForeignKey(
         Parametro,
@@ -325,7 +339,15 @@ class LimiteParametro(models.Model):
     limite_superior = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True
     )
-    fuente = models.CharField(max_length=3, choices=Fuente.choices)
+    # Null = parámetro técnico-operativo de la planta (sin normativa).
+    id_norma = models.ForeignKey(
+        Norma,
+        on_delete=models.PROTECT,
+        related_name="limites",
+        db_column="id_norma",
+        null=True,
+        blank=True,
+    )
     estado = models.BooleanField(default=True)
 
     class Meta:
@@ -352,6 +374,14 @@ class LimiteParametro(models.Model):
         return (
             f"{self.id_parametro.abreviatura} – {self.id_punto_muestreo}: {inf} a {sup}"
         )
+
+    @property
+    def fuente(self) -> str:
+        return self.id_norma.abreviatura if self.id_norma else "TEC"
+
+    @property
+    def fuente_display(self) -> str:
+        return str(self.id_norma) if self.id_norma else "Técnico-operativo de la planta"
 
     def clean(self):
         if self.limite_inferior is None and self.limite_superior is None:

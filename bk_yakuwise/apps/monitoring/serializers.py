@@ -26,6 +26,42 @@ class FrecuenciaMonitoreoSerializer(serializers.ModelSerializer):
         model = FrecuenciaMonitoreo
         fields = '__all__'
 
+    def _excluir_actual(self, queryset):
+        if self.instance is not None:
+            return queryset.exclude(pk=self.instance.pk)
+        return queryset
+
+    def validate_nombre_frecuencia(self, value):
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError(
+                'El nombre de la frecuencia es requerido.'
+            )
+        duplicados = self._excluir_actual(
+            FrecuenciaMonitoreo.objects.filter(nombre_frecuencia__iexact=nombre)
+        )
+        if duplicados.exists():
+            raise serializers.ValidationError(
+                'Ya existe una frecuencia con este nombre.'
+            )
+        return nombre
+
+    def validate_abreviatura(self, value):
+        abreviatura = ' '.join(value.split())
+        if not abreviatura:
+            raise serializers.ValidationError('La abreviatura es requerida.')
+        duplicados = self._excluir_actual(
+            FrecuenciaMonitoreo.objects.filter(abreviatura__iexact=abreviatura)
+        )
+        if duplicados.exists():
+            raise serializers.ValidationError(
+                'Ya existe una frecuencia con esta abreviatura.'
+            )
+        return abreviatura
+
+    def validate_descripcion(self, value):
+        return (value or '').strip()
+
 
 class HorarioMonitoreoSerializer(serializers.ModelSerializer):
     class Meta:

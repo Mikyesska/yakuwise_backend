@@ -44,6 +44,17 @@ from .serializers import (
 class FrecuenciaMonitoreoViewSet(viewsets.ModelViewSet):
     queryset = FrecuenciaMonitoreo.objects.all()
     serializer_class = FrecuenciaMonitoreoSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado']
+    search_fields = ['nombre_frecuencia', 'abreviatura', 'descripcion']
+    ordering_fields = ['id_frecuencia', 'nombre_frecuencia', 'abreviatura', 'estado']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
 
 
 class HorarioMonitoreoViewSet(viewsets.ModelViewSet):

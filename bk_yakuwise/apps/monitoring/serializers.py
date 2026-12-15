@@ -396,9 +396,148 @@ class EtapaSerializer(serializers.ModelSerializer):
 
 
 class PuntoMuestreoSerializer(serializers.ModelSerializer):
+    nombre_etapa = serializers.CharField(source='id_etapa.nombre_etapa', read_only=True)
+    id_planta = serializers.IntegerField(source='id_etapa.id_planta_id', read_only=True)
+    nombre_planta = serializers.CharField(
+        source='id_etapa.id_planta.nombre_planta', read_only=True
+    )
+
     class Meta:
         model = PuntoMuestreo
         fields = '__all__'
+        # La unicidad (etapa, nombre) se valida abajo sin distinguir mayúsculas
+        validators = []
+
+    def validate_nombre_punto_muestreo(self, value):
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError(
+                'El nombre del punto de muestreo es requerido.'
+            )
+        return nombre
+
+    def validate_orden(self, value):
+        if value < 1:
+            raise serializers.ValidationError('El orden debe ser mayor o igual a 1.')
+        return value
+
+    def validate(self, data):
+        nombre = data.get(
+            'nombre_punto_muestreo',
+            getattr(self.instance, 'nombre_punto_muestreo', None),
+        )
+        etapa = data.get('id_etapa', getattr(self.instance, 'id_etapa', None))
+        if nombre and etapa:
+            duplicados = PuntoMuestreo.objects.filter(
+                nombre_punto_muestreo__iexact=nombre, id_etapa=etapa
+            )
+            if self.instance is not None:
+                duplicados = duplicados.exclude(pk=self.instance.pk)
+            if duplicados.exists():
+                raise serializers.ValidationError(
+                    {
+                        'nombre_punto_muestreo': [
+                            'Ya existe un punto de muestreo con este nombre '
+                            'en la etapa.'
+                        ]
+                    }
+                )
+        return data
+
+
+class AsignarParametroSerializer(serializers.Serializer):
+    """Asigna un parámetro a un punto: su límite y/o sus horarios de medición.
+
+    Con una frecuencia se pueden indicar varios horarios a la vez
+    (p. ej. Diaria en Mañana, Tarde y Noche).
+    """
+
+    id_parametro = serializers.PrimaryKeyRelatedField(queryset=Parametro.objects.all())
+    limite_inferior = serializers.DecimalField(
+        max_digits=10, decimal_places=2, allow_null=True, required=False
+    )
+    limite_superior = serializers.DecimalField(
+        max_digits=10, decimal_places=2, allow_null=True, required=False
+    )
+    # NORMA exige id_norma; TEC es un límite técnico-operativo, sin normativa
+    fuente = serializers.ChoiceField(
+        choices=['NORMA', 'TEC'], allow_null=True, required=False
+    )
+    id_norma = serializers.PrimaryKeyRelatedField(
+        queryset=Norma.objects.all(), allow_null=True, required=False
+    )
+    id_frecuencia = serializers.PrimaryKeyRelatedField(
+        queryset=FrecuenciaMonitoreo.objects.all(), allow_null=True, required=False
+    )
+    id_horarios = serializers.PrimaryKeyRelatedField(
+        queryset=HorarioMonitoreo.objects.all(), many=True, required=False
+    )
+
+    def validate(self, data):
+        punto = self.context['punto']
+        parametro = data['id_parametro']
+        inferior = data.get('limite_inferior')
+        superior = data.get('limite_superior')
+        fuente = data.get('fuente')
+        norma = data.get('id_norma') if fuente == 'NORMA' else None
+        frecuencia = data.get('id_frecuencia')
+        # Sin repetir y en el orden en que llegan
+        horarios = list(dict.fromkeys(data.get('id_horarios') or []))
+        errores = {}
+
+        tiene_limite = inferior is not None or superior is not None
+        if tiene_limite and not fuente:
+            errores['fuente'] = ['Seleccione la fuente del límite.']
+        elif tiene_limite and fuente == 'NORMA':
+            if norma is None:
+                errores['fuente'] = ['Seleccione la norma del límite.']
+            # Una norma inactiva solo se conserva si el límite ya la usaba
+            elif (
+                not norma.estado
+                and not LimiteParametro.objects.filter(
+                    id_parametro=parametro, id_punto_muestreo=punto, id_norma=norma
+                ).exists()
+            ):
+                errores['fuente'] = ['La norma seleccionada está inactiva.']
+        if inferior is not None and superior is not None and inferior > superior:
+            errores['limite_superior'] = [
+                'El límite superior debe ser mayor o igual al inferior.'
+            ]
+
+        if frecuencia and not horarios:
+            errores['id_horarios'] = ['Seleccione al menos un horario.']
+        elif horarios and not frecuencia:
+            errores['id_frecuencia'] = ['Seleccione la frecuencia de los horarios.']
+        elif horarios:
+            repetidos = ParametroPuntoMuestreo.objects.filter(
+                id_parametro=parametro,
+                id_punto_muestreo=punto,
+                id_horario__in=horarios,
+            ).select_related('id_horario')
+            if repetidos:
+                nombres = ', '.join(r.id_horario.nombre_horario for r in repetidos)
+                errores['id_horarios'] = [
+                    f'El parámetro ya se mide en este punto en: {nombres}.'
+                ]
+
+        ya_asignado = (
+            LimiteParametro.objects.filter(
+                id_parametro=parametro, id_punto_muestreo=punto
+            ).exists()
+            or ParametroPuntoMuestreo.objects.filter(
+                id_parametro=parametro, id_punto_muestreo=punto
+            ).exists()
+        )
+        if not ya_asignado and not tiene_limite and not horarios:
+            errores['id_parametro'] = [
+                'Indique al menos un límite o un horario de medición.'
+            ]
+
+        if errores:
+            raise serializers.ValidationError(errores)
+        data['id_norma'] = norma
+        data['id_horarios'] = horarios
+        return data
 
 
 class LimiteParametroSerializer(serializers.ModelSerializer):
@@ -425,6 +564,17 @@ class LimiteParametroSerializer(serializers.ModelSerializer):
 
 
 class ParametroPuntoMuestreoSerializer(serializers.ModelSerializer):
+    nombre_parametro = serializers.CharField(
+        source='id_parametro.nombre_parametro', read_only=True
+    )
+    nombre_frecuencia = serializers.CharField(
+        source='id_frecuencia.nombre_frecuencia', read_only=True
+    )
+    nombre_horario = serializers.CharField(
+        source='id_horario.nombre_horario', read_only=True
+    )
+    hora = serializers.TimeField(source='id_horario.hora', read_only=True)
+
     class Meta:
         model = ParametroPuntoMuestreo
         fields = '__all__'

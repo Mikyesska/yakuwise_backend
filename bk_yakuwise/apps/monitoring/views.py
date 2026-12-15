@@ -3,6 +3,7 @@ from django.db.models import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
+from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -29,6 +30,7 @@ from .models import (
 from .serializers import (
     AccionCorrectivaSerializer,
     AnormalidadSerializer,
+    AsignarParametroSerializer,
     EtapaSerializer,
     FrecuenciaMonitoreoSerializer,
     HorarioMonitoreoSerializer,
@@ -292,8 +294,108 @@ class EtapaViewSet(viewsets.ModelViewSet):
 
 
 class PuntoMuestreoViewSet(viewsets.ModelViewSet):
-    queryset = PuntoMuestreo.objects.all()
+    queryset = PuntoMuestreo.objects.select_related('id_etapa__id_planta').all()
     serializer_class = PuntoMuestreoSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado', 'id_etapa', 'id_etapa__id_planta']
+    search_fields = [
+        'nombre_punto_muestreo',
+        'id_etapa__nombre_etapa',
+        'id_etapa__id_planta__nombre_planta',
+    ]
+    ordering_fields = [
+        'id_punto_muestreo',
+        'nombre_punto_muestreo',
+        'orden',
+        'id_etapa__nombre_etapa',
+        'id_etapa__id_planta__nombre_planta',
+        'estado',
+    ]
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
+
+    def destroy(self, request, *args, **kwargs):
+        """Elimina el punto junto con sus límites y horarios de medición."""
+        error = eliminar_puntos_muestreo([self.get_object().pk])
+        return error or Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'], url_path='asignar-parametro')
+    def asignar_parametro(self, request, pk=None):
+        """Guarda el límite del parámetro en el punto y, si se indican, sus horarios."""
+        punto = self.get_object()
+        serializer = AsignarParametroSerializer(
+            data=request.data, context={'punto': punto}
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        parametro = data['id_parametro']
+        inferior = data.get('limite_inferior')
+        superior = data.get('limite_superior')
+
+        with transaction.atomic():
+            if inferior is None and superior is None:
+                LimiteParametro.objects.filter(
+                    id_parametro=parametro, id_punto_muestreo=punto
+                ).delete()
+            else:
+                LimiteParametro.objects.update_or_create(
+                    id_parametro=parametro,
+                    id_punto_muestreo=punto,
+                    defaults={
+                        'limite_inferior': inferior,
+                        'limite_superior': superior,
+                        'id_norma': data['id_norma'],
+                        'estado': True,
+                    },
+                )
+            ParametroPuntoMuestreo.objects.bulk_create(
+                [
+                    ParametroPuntoMuestreo(
+                        id_parametro=parametro,
+                        id_punto_muestreo=punto,
+                        id_frecuencia=data['id_frecuencia'],
+                        id_horario=horario,
+                    )
+                    for horario in data['id_horarios']
+                ]
+            )
+
+        return Response({'mensaje': 'Parámetro asignado.'}, status=status.HTTP_200_OK)
+
+    @action(
+        detail=True,
+        methods=['delete'],
+        url_path=r'parametros/(?P<id_parametro>\d+)',
+    )
+    def quitar_parametro(self, request, pk=None, id_parametro=None):
+        """Quita el parámetro del punto (límite y horarios) si no tiene mediciones."""
+        punto = self.get_object()
+        asignaciones = ParametroPuntoMuestreo.objects.filter(
+            id_punto_muestreo=punto, id_parametro_id=id_parametro
+        )
+        if Monitoreo.objects.filter(
+            id_parametro_punto_muestreo__in=asignaciones
+        ).exists():
+            return Response(
+                {
+                    'error': (
+                        'No se puede quitar: el parámetro ya tiene mediciones '
+                        'registradas en este punto.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        with transaction.atomic():
+            asignaciones.delete()
+            LimiteParametro.objects.filter(
+                id_punto_muestreo=punto, id_parametro_id=id_parametro
+            ).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class LimiteParametroViewSet(viewsets.ModelViewSet):
@@ -302,8 +404,41 @@ class LimiteParametroViewSet(viewsets.ModelViewSet):
 
 
 class ParametroPuntoMuestreoViewSet(viewsets.ModelViewSet):
-    queryset = ParametroPuntoMuestreo.objects.all()
+    queryset = ParametroPuntoMuestreo.objects.select_related(
+        'id_parametro', 'id_frecuencia', 'id_horario'
+    ).all()
     serializer_class = ParametroPuntoMuestreoSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = [
+        'id_parametro',
+        'id_punto_muestreo',
+        'id_frecuencia',
+        'id_horario',
+    ]
+    ordering_fields = ['id_parametro_punto_muestreo', 'id_horario__hora']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
+
+    def destroy(self, request, *args, **kwargs):
+        # Monitoreo cuelga de esta tabla con CASCADE: no borrar mediciones sin querer
+        if Monitoreo.objects.filter(
+            id_parametro_punto_muestreo=self.get_object()
+        ).exists():
+            return Response(
+                {
+                    'error': (
+                        'No se puede quitar: este horario ya tiene '
+                        'mediciones registradas.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
 
 class MonitoreoViewSet(viewsets.ModelViewSet):

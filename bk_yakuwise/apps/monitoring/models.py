@@ -113,9 +113,17 @@ class ParametroPuntoMuestreo(models.Model):
         db_table = 'parametro_punto_muestreo'
         verbose_name = "Parametro punto de muestreo"
         verbose_name_plural = "Parametros puntos de muestreo"
+        constraints = [
+            # Un parámetro puede medirse varias veces al día en un punto,
+            # pero no dos veces en el mismo horario.
+            models.UniqueConstraint(
+                fields=['id_parametro', 'id_punto_muestreo', 'id_horario'],
+                name='uq_parametro_punto_horario',
+            ),
+        ]
 
     def __str__(self):
-        return self.id_parametro_punto_muestreo
+        return f"{self.id_parametro} – {self.id_punto_muestreo} ({self.id_horario})"
 
 
 # Modelo de monitoreo

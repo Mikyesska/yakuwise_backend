@@ -1,0 +1,16 @@
+{% autoescape off %}{{ titulo }}
+
+Hola, {{ nombre }}. {{ introduccion }}
+{% for m in mediciones %}
+- {{ m.parametro }}: {{ m.valor }}
+  {{ m.tipo }} ({{ m.limite }})
+  {{ m.planta }}, {{ m.etapa }}, {{ m.punto }}
+  {{ m.fecha }}, {{ m.horario }}. Registró: {{ m.usuario }}{% if m.observacion %}
+  Observación: {{ m.observacion }}{% endif %}
+  Ver y atender: {{ m.enlace }}
+{% endfor %}
+Qué hacer:
+{% for paso in pasos %}{{ forloop.counter }}. {{ paso }}
+{% endfor %}
+{{ pie }}
+{% endautoescape %}

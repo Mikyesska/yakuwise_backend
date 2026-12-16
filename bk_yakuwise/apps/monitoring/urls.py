@@ -1,7 +1,6 @@
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    AccionCorrectivaViewSet,
     AnormalidadViewSet,
     EtapaViewSet,
     FrecuenciaMonitoreoViewSet,
@@ -9,6 +8,7 @@ from .views import (
     LimiteParametroViewSet,
     MonitoreoViewSet,
     NormaViewSet,
+    NotificacionViewSet,
     ParametroPuntoMuestreoViewSet,
     ParametroViewSet,
     PlantaViewSet,
@@ -35,6 +35,6 @@ router.register(r'limites-parametro', LimiteParametroViewSet)
 router.register(r'parametros-punto-muestreo', ParametroPuntoMuestreoViewSet)
 router.register(r'monitoreos', MonitoreoViewSet)
 router.register(r'anormalidades', AnormalidadViewSet)
-router.register(r'acciones-correctivas', AccionCorrectivaViewSet)
+router.register(r'notificaciones', NotificacionViewSet)
 
 urlpatterns = router.urls

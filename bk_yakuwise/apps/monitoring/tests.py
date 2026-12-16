@@ -1,11 +1,15 @@
 from datetime import time, timedelta
+from unittest.mock import patch
 
+from django.core import mail
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from apps.project.models import Cliente, Proyecto
 from apps.security.models import Menus, Modulo, Rol, RolMenus, Usuario, UsuarioRol
 
+from .avisos import enviar_correos
 from .models import (
     AccionCorrectiva,
     Anormalidad,
@@ -14,6 +18,7 @@ from .models import (
     HorarioMonitoreo,
     LimiteParametro,
     Monitoreo,
+    Notificacion,
     Parametro,
     ParametroPuntoMuestreo,
     Planta,
@@ -24,9 +29,13 @@ from .models import (
 )
 
 URL = '/api/monitoreo/monitoreos/'
+URL_ANORMALIDADES = '/api/monitoreo/anormalidades/'
+URL_AVISOS = '/api/monitoreo/notificaciones/'
 
 
-class RegistroMonitoreoTests(APITestCase):
+class MonitoreoTestCase(APITestCase):
+    """Planta con pH (límite 6.5 a 8.5) en dos horarios y un usuario por rol."""
+
     @classmethod
     def setUpTestData(cls):
         menu = Menus.objects.create(
@@ -42,6 +51,17 @@ class RegistroMonitoreoTests(APITestCase):
             cls.roles[nombre] = Rol.objects.create(nombre_rol=nombre, estado=True)
             if nombre != 'CLIENTE':
                 RolMenus.objects.create(id_rol=cls.roles[nombre], id_menu=menu)
+        RolMenus.objects.create(
+            id_rol=cls.roles['SUPERVISOR'],
+            id_menu=Menus.objects.create(
+                nivel=1,
+                orden=1,
+                ruta='/api/monitoreo/anormalidades',
+                nombre_menu='Anormalidades',
+                id_modulo=menu.id_modulo,
+                estado=True,
+            ),
+        )
         cls.operador = cls.crear_usuario('operador', 'OPERADOR')
         cls.otro_operador = cls.crear_usuario('otro', 'OPERADOR')
         cls.supervisor = cls.crear_usuario('supervisor', 'SUPERVISOR')
@@ -132,6 +152,8 @@ class RegistroMonitoreoTests(APITestCase):
     def jornada(self):
         return self.client.get(f'{URL}jornada/?planta={self.planta.pk}')
 
+
+class RegistroMonitoreoTests(MonitoreoTestCase):
     # ---------- Registro
     def test_registra_con_autor_y_limites_vigentes(self):
         self.assertEqual(self.registrar((self.manana, '7.25')).status_code, 201)
@@ -148,7 +170,9 @@ class RegistroMonitoreoTests(APITestCase):
 
     def test_fuera_de_limite_se_guarda_y_genera_anormalidad(self):
         respuesta = self.registrar((self.manana, '9.1'))
-        self.assertEqual(respuesta.data, {'registrados': 1, 'fuera_de_rango': 1})
+        self.assertEqual(
+            respuesta.data, {'registrados': 1, 'fuera_de_rango': 1, 'avisados': 1}
+        )
         self.assertEqual(
             Anormalidad.objects.get().id_tipo_error.nombre_tipo_error,
             'Valor sobre el límite superior',
@@ -279,3 +303,173 @@ class RegistroMonitoreoTests(APITestCase):
             (f'?desde={self.hoy.isoformat()}&search=afluente', 2),
         ):
             self.assertEqual(self.client.get(URL + query).data['count'], total, query)
+
+
+@override_settings(FRONTEND_URL='https://yakuwise.test/')
+class AnormalidadTests(MonitoreoTestCase):
+    def registrar_y_avisar(self, *mediciones):
+        """Registra con la transacción confirmada y los correos enviados al momento."""
+        with patch('apps.monitoring.avisos._en_segundo_plano', enviar_correos):
+            with self.captureOnCommitCallbacks(execute=True):
+                return self.registrar(*mediciones)
+
+    def crear_anormalidad(self):
+        self.registrar((self.manana, '9.4'))
+        self.client.force_authenticate(self.supervisor)
+        return Anormalidad.objects.get()
+
+    def accion(self, anormalidad, **datos):
+        return self.client.post(
+            f'{URL_ANORMALIDADES}{anormalidad.pk}/acciones/',
+            {'descripcion': 'Se dosificó ácido', **datos},
+            format='json',
+        )
+
+    # ---------- Avisos
+    def test_avisa_solo_a_los_responsables(self):
+        inactivo = self.crear_usuario('inactivo', 'SUPERVISOR')
+        inactivo.estado = False
+        inactivo.save()
+        respuesta = self.registrar_y_avisar((self.manana, '9.4'))
+        self.assertEqual(respuesta.data['avisados'], 1)
+        self.assertEqual(Notificacion.objects.get().id_usuario, self.supervisor)
+        self.assertEqual([m.to for m in mail.outbox], [['supervisor@x.pe']])
+
+    def test_contenido_del_correo(self):
+        self.registrar_y_avisar((self.manana, '9.4'))
+        correo = mail.outbox[0]
+        self.assertEqual(correo.subject, 'Alerta Yakuwise: pH fuera del límite en PTAR')
+        enlace = (
+            'https://yakuwise.test/api/monitoreo/anormalidades'
+            f'?id={Anormalidad.objects.get().pk}'
+        )
+        for cuerpo in (correo.body, correo.alternatives[0].content):
+            for texto in ('9.4 pH', 'límite 6.5 – 8.5', 'Afluente', enlace):
+                self.assertIn(texto, cuerpo)
+
+    def test_un_solo_correo_por_envio(self):
+        self.registrar_y_avisar((self.manana, '9.4'), (self.tarde, '5'))
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('2 mediciones fuera del límite', mail.outbox[0].subject)
+        self.assertEqual(Notificacion.objects.count(), 2)
+
+    def test_dentro_del_limite_o_reenvio_no_avisa(self):
+        self.registrar_y_avisar((self.manana, '7'))
+        self.assertEqual(len(mail.outbox), 0)
+        self.registrar_y_avisar((self.tarde, '9'))
+        self.registrar_y_avisar((self.tarde, '9'))
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(Notificacion.objects.count(), 1)
+
+    def test_si_falla_el_correo_igual_se_guarda_y_avisa(self):
+        self.crear_usuario('supervisor2', 'SUPERVISOR')
+        with (
+            patch(
+                'apps.monitoring.avisos.EmailMultiAlternatives.send',
+                side_effect=OSError,
+            ) as enviar,
+            self.assertLogs('apps.monitoring.avisos', 'ERROR'),
+        ):
+            respuesta = self.registrar_y_avisar((self.manana, '9.4'))
+        self.assertEqual(respuesta.status_code, 201)
+        self.assertEqual(enviar.call_count, 2)
+        self.assertEqual(Notificacion.objects.count(), 2)
+
+    def test_corregir_retira_el_aviso(self):
+        self.registrar((self.manana, '9.4'))
+        self.corregir('7.4')
+        self.assertFalse(Notificacion.objects.exists())
+
+    def test_corregir_hacia_fuera_del_limite_avisa(self):
+        self.registrar((self.manana, '7.4'))
+        self.corregir('9.4')
+        self.assertEqual(Notificacion.objects.count(), 1)
+
+    def test_corregir_al_otro_extremo_actualiza_el_tipo(self):
+        self.registrar((self.manana, '9.4'))
+        self.corregir('5.4')
+        self.assertIn('bajo', str(Anormalidad.objects.get().id_tipo_error).lower())
+        self.assertEqual(Notificacion.objects.count(), 1)
+
+    def test_campana_lee_solo_lo_propio(self):
+        otro = self.crear_usuario('supervisor2', 'SUPERVISOR')
+        anormalidad = self.crear_anormalidad()
+        datos = self.client.get(URL_AVISOS).data
+        self.assertEqual((datos['count'], datos['no_leidas']), (1, 1))
+        self.assertEqual(datos['results'][0]['titulo'], 'pH fuera del límite')
+        self.client.post(
+            f'{URL_AVISOS}leer/', {'id_anormalidad': anormalidad.pk}, format='json'
+        )
+        self.assertEqual(self.client.get(URL_AVISOS).data['no_leidas'], 0)
+        self.assertFalse(Notificacion.objects.get(id_usuario=otro).leida)
+
+    # ---------- Atención
+    def test_flujo_de_atencion(self):
+        anormalidad = self.crear_anormalidad()
+        self.assertEqual(anormalidad.estado, 'PENDIENTE')
+        respuesta = self.accion(anormalidad)
+        self.assertEqual(respuesta.status_code, 201)
+        self.assertEqual(respuesta.data['estado'], 'EN_ATENCION')
+        self.assertIsNone(respuesta.data['fecha_cierre'])
+        self.assertEqual(respuesta.data['acciones'][0]['usuario'], 'supervisor')
+
+        respuesta = self.accion(anormalidad, cerrar=True)
+        self.assertEqual(respuesta.data['estado'], 'CERRADA')
+        self.assertIsNotNone(respuesta.data['fecha_cierre'])
+        self.assertFalse(Notificacion.objects.filter(leida=False).exists())
+        # Cerrada no admite más acciones hasta reabrirla
+        self.assertEqual(self.accion(anormalidad).status_code, 409)
+
+        url = f'{URL_ANORMALIDADES}{anormalidad.pk}/reabrir/'
+        self.assertEqual(self.client.post(url, {}, format='json').status_code, 400)
+        respuesta = self.client.post(url, {'motivo': 'Volvió a subir'}, format='json')
+        self.assertEqual(respuesta.data['estado'], 'EN_ATENCION')
+        self.assertIsNone(respuesta.data['fecha_cierre'])
+        self.assertEqual(len(respuesta.data['acciones']), 3)
+
+    def test_valida_la_accion(self):
+        anormalidad = self.crear_anormalidad()
+        ahora = timezone.now()
+        for datos in (
+            {'descripcion': '  '},
+            {'fecha': (ahora + timedelta(days=1)).isoformat()},
+            {'fecha': (ahora - timedelta(days=2)).isoformat()},
+        ):
+            self.assertEqual(self.accion(anormalidad, **datos).status_code, 400)
+        self.assertFalse(AccionCorrectiva.objects.exists())
+
+    def test_acceso_segun_menu(self):
+        anormalidad = self.crear_anormalidad()
+        self.client.force_authenticate(self.operador)
+        self.assertEqual(self.client.get(URL_ANORMALIDADES).status_code, 403)
+        self.assertEqual(self.client.get(URL_AVISOS).status_code, 403)
+        self.assertEqual(self.accion(anormalidad).status_code, 403)
+
+    def test_no_se_edita_ni_borra(self):
+        url = f'{URL_ANORMALIDADES}{self.crear_anormalidad().pk}/'
+        self.assertEqual(self.client.delete(url).status_code, 405)
+        self.assertEqual(self.client.patch(url, {}).status_code, 405)
+
+    def test_lista_filtra_y_resume(self):
+        self.registrar((self.tarde, '5'))
+        self.client.force_authenticate(self.operador)
+        self.registrar((self.manana, '9.4'))
+        self.client.force_authenticate(self.supervisor)
+        self.accion(Anormalidad.objects.first(), cerrar=True)
+        proyecto = self.planta.proyecto_id
+        for filtro, total in (
+            ('', 2),
+            ('?estado=CERRADA', 1),
+            (f'?proyecto={proyecto}', 2),
+            (f'?proyecto={proyecto + 1}', 0),
+            (f'?planta={self.planta.pk}&desde={self.hoy}', 2),
+            (f'?hasta={self.hoy - timedelta(days=1)}', 0),
+            ('?search=afluente', 2),
+        ):
+            with self.subTest(filtro):
+                datos = self.client.get(f'{URL_ANORMALIDADES}{filtro}').data
+                self.assertEqual(datos['count'], total)
+        self.assertEqual(
+            self.client.get(f'{URL_ANORMALIDADES}resumen/').data,
+            {'PENDIENTE': 1, 'EN_ATENCION': 0, 'CERRADA': 1},
+        )

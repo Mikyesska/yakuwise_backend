@@ -237,8 +237,26 @@ class TipoError(models.Model):
         return self.nombre_tipo_error
 
 
+class AnormalidadQuerySet(models.QuerySet):
+    def con_detalle(self):
+        """Trae en una consulta lo necesario para describir la medición."""
+        asignacion = 'id_monitoreo__id_parametro_punto_muestreo'
+        return self.select_related(
+            'id_tipo_error',
+            'id_monitoreo__id_usuario__id_persona',
+            f'{asignacion}__id_parametro__id_unidad_medida',
+            f'{asignacion}__id_horario',
+            f'{asignacion}__id_punto_muestreo__id_etapa__id_planta__proyecto',
+        )
+
+
 # Modelo anormalidad
 class Anormalidad(models.Model):
+    class Estado(models.TextChoices):
+        PENDIENTE = 'PENDIENTE', 'Pendiente'
+        EN_ATENCION = 'EN_ATENCION', 'En atención'
+        CERRADA = 'CERRADA', 'Cerrada'
+
     id_anormmalidad = models.AutoField(primary_key=True)
     fecha_anormalidad = models.DateTimeField()
     id_tipo_error = models.ForeignKey(
@@ -247,8 +265,14 @@ class Anormalidad(models.Model):
     id_monitoreo = models.ForeignKey(
         'Monitoreo', on_delete=models.CASCADE, db_column='id_monitoreo'
     )
+    estado = models.CharField(
+        max_length=15, choices=Estado.choices, default=Estado.PENDIENTE
+    )
+    fecha_cierre = models.DateTimeField(null=True, blank=True)
     fecha_creacion = models.DateTimeField(auto_now_add=True)
     fecha_modificacion = models.DateTimeField(auto_now=True)
+
+    objects = AnormalidadQuerySet.as_manager()
 
     class Meta:
         db_table = 'anormalidad'
@@ -267,6 +291,12 @@ class AccionCorrectiva(models.Model):
     id_anormalidad = models.ForeignKey(
         'Anormalidad', on_delete=models.CASCADE, db_column='id_anormalidad'
     )
+    id_usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        db_column='id_usuario',
+        null=True,
+    )
     fecha_creacion = models.DateTimeField(auto_now_add=True)
     fecha_modificacion = models.DateTimeField(auto_now=True)
 
@@ -277,6 +307,41 @@ class AccionCorrectiva(models.Model):
 
     def __str__(self):
         return f"Acción correctiva {self.id_accion_correctiva}"
+
+
+# Modelo notificación: aviso de una anormalidad a una persona
+class Notificacion(models.Model):
+    id_notificacion = models.AutoField(primary_key=True)
+    id_usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='notificaciones',
+        db_column='id_usuario',
+    )
+    # Si la anormalidad se retira por una corrección, su aviso también
+    id_anormalidad = models.ForeignKey(
+        'Anormalidad',
+        on_delete=models.CASCADE,
+        related_name='notificaciones',
+        db_column='id_anormalidad',
+    )
+    leida = models.BooleanField(default=False)
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'notificacion'
+        verbose_name = "Notificación"
+        verbose_name_plural = "Notificaciones"
+        ordering = ['-id_notificacion']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['id_usuario', 'id_anormalidad'],
+                name='uq_notificacion_usuario_anormalidad',
+            ),
+        ]
+
+    def __str__(self):
+        return f"Notificación {self.id_notificacion}"
 
 
 # Modelo tipo de planta

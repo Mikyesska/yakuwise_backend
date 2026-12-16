@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import ProtectedError
+from django.db.models import Count, Prefetch, ProtectedError
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -18,6 +18,7 @@ from rest_framework.response import Response
 from apps.security.models import RolMenus, UsuarioRol
 from apps.security.views import CustomPagination
 
+from .avisos import RUTA_ANORMALIDADES
 from .models import (
     AccionCorrectiva,
     Anormalidad,
@@ -27,6 +28,7 @@ from .models import (
     LimiteParametro,
     Monitoreo,
     Norma,
+    Notificacion,
     Parametro,
     ParametroPuntoMuestreo,
     Planta,
@@ -37,20 +39,23 @@ from .models import (
     UnidadMedida,
 )
 from .serializers import (
-    AccionCorrectivaSerializer,
     AnormalidadSerializer,
     AsignarParametroSerializer,
     CorregirMonitoreoSerializer,
     EtapaSerializer,
     FrecuenciaMonitoreoSerializer,
     HorarioMonitoreoSerializer,
+    LeerNotificacionesSerializer,
     LimiteParametroSerializer,
     MonitoreoSerializer,
     NormaSerializer,
+    NotificacionSerializer,
     ParametroPuntoMuestreoSerializer,
     ParametroSerializer,
     PlantaSerializer,
     PuntoMuestreoSerializer,
+    ReabrirAnormalidadSerializer,
+    RegistrarAccionSerializer,
     RegistrarMonitoreoSerializer,
     TipoErrorSerializer,
     TipoParametroSerializer,
@@ -62,6 +67,8 @@ from .services import (
     corregir_medicion,
     puede_corregir,
     puede_corregir_todo,
+    reabrir_anormalidad,
+    registrar_accion,
     registrar_mediciones,
 )
 
@@ -650,7 +657,7 @@ class MonitoreoViewSet(
         """Guarda las mediciones enviadas: todas o ninguna."""
         serializer = RegistrarMonitoreoSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        creados, errores = registrar_mediciones(
+        creados, errores, avisados = registrar_mediciones(
             serializer.validated_data['fecha'],
             serializer.validated_data['registros'],
             request.user,
@@ -667,6 +674,7 @@ class MonitoreoViewSet(
             {
                 'registrados': len(creados),
                 'fuera_de_rango': sum(m.fuera_de_rango for m in creados),
+                'avisados': avisados,
             },
             status=status.HTTP_201_CREATED,
         )
@@ -694,15 +702,136 @@ class MonitoreoViewSet(
         return Response(self.get_serializer(self.get_object()).data)
 
 
-class AnormalidadViewSet(viewsets.ModelViewSet):
-    queryset = Anormalidad.objects.all()
+class AccesoAnormalidades(AccesoMonitoreo):
+    """Permite el acceso a quien tiene el menú Anormalidades en alguno de sus roles."""
+
+    message = 'Tu rol no tiene acceso a las anormalidades.'
+    RUTA = RUTA_ANORMALIDADES
+
+
+RUTA_PUNTO = 'id_monitoreo__id_parametro_punto_muestreo__id_punto_muestreo'
+
+
+class AnormalidadFilter(FilterSet):
+    planta = NumberFilter(field_name=f'{RUTA_PUNTO}__id_etapa__id_planta')
+    proyecto = NumberFilter(field_name=f'{RUTA_PUNTO}__id_etapa__id_planta__proyecto')
+    desde = DateFilter(field_name='id_monitoreo__fecha_programada', lookup_expr='gte')
+    hasta = DateFilter(field_name='id_monitoreo__fecha_programada', lookup_expr='lte')
+
+    class Meta:
+        model = Anormalidad
+        fields = ['estado']
+
+
+class AnormalidadViewSet(
+    mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet
+):
+    """Seguimiento de las mediciones fuera de límite.
+
+    Se crean solas al registrar la medición. Aquí solo se atienden: cada paso queda
+    como acción correctiva con su autor y no se puede editar ni borrar.
+    """
+
+    queryset = (
+        Anormalidad.objects.con_detalle()
+        .prefetch_related(
+            'id_monitoreo__correcciones__id_usuario__id_persona',
+            Prefetch(
+                'accioncorrectiva_set',
+                AccionCorrectiva.objects.select_related(
+                    'id_usuario__id_persona'
+                ).order_by('id_accion_correctiva'),
+            ),
+        )
+        .order_by('-id_monitoreo__fecha_programada', '-id_anormmalidad')
+    )
     serializer_class = AnormalidadSerializer
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter]
+    filterset_class = AnormalidadFilter
+    search_fields = [
+        'id_monitoreo__id_parametro_punto_muestreo__id_parametro__nombre_parametro',
+        'id_monitoreo__id_parametro_punto_muestreo__id_parametro__abreviatura',
+        f'{RUTA_PUNTO}__nombre_punto_muestreo',
+        f'{RUTA_PUNTO}__id_etapa__id_planta__nombre_planta',
+    ]
     authentication_classes = [TokenAuthentication, SessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, AccesoAnormalidades]
+    pagination_class = CustomPagination
+
+    @action(detail=False, methods=['get'])
+    def resumen(self, request):
+        """Cuántas hay en cada estado, con los mismos filtros de la lista."""
+        # order_by() vacío: el orden por defecto rompería la agrupación
+        filas = (
+            self.filter_queryset(self.get_queryset())
+            .order_by()
+            .values_list('estado')
+            .annotate(Count('pk', distinct=True))
+        )
+        return Response({**dict.fromkeys(Anormalidad.Estado.values, 0), **dict(filas)})
+
+    @action(detail=True, methods=['post'])
+    def acciones(self, request, pk=None):
+        """Registra una acción correctiva; con cerrar=true la da por resuelta."""
+        anormalidad = self.get_object()
+        serializer = RegistrarAccionSerializer(
+            data=request.data, context={'anormalidad': anormalidad}
+        )
+        serializer.is_valid(raise_exception=True)
+        if not registrar_accion(
+            anormalidad, **serializer.validated_data, usuario=request.user
+        ):
+            return self._error_estado(
+                'La anormalidad ya está cerrada. Puede reabrirla.'
+            )
+        return Response(
+            self.get_serializer(self.get_object()).data, status=status.HTTP_201_CREATED
+        )
+
+    @action(detail=True, methods=['post'])
+    def reabrir(self, request, pk=None):
+        anormalidad = self.get_object()
+        serializer = ReabrirAnormalidadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not reabrir_anormalidad(
+            anormalidad, serializer.validated_data['motivo'], request.user
+        ):
+            return self._error_estado('La anormalidad no está cerrada.')
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @staticmethod
+    def _error_estado(mensaje):
+        return Response({'error': mensaje}, status=status.HTTP_409_CONFLICT)
 
 
-class AccionCorrectivaViewSet(viewsets.ModelViewSet):
-    queryset = AccionCorrectiva.objects.all()
-    serializer_class = AccionCorrectivaSerializer
+class NotificacionViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Avisos del usuario que consulta, para la campana de la cabecera."""
+
+    queryset = Notificacion.objects.all()
+    serializer_class = NotificacionSerializer
+    filter_backends = []
     authentication_classes = [TokenAuthentication, SessionAuthentication]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, AccesoAnormalidades]
+    pagination_class = CustomPagination
+
+    def get_queryset(self):
+        asignacion = 'id_anormalidad__id_monitoreo__id_parametro_punto_muestreo'
+        return Notificacion.objects.filter(id_usuario=self.request.user).select_related(
+            f'{asignacion}__id_parametro__id_unidad_medida',
+            f'{asignacion}__id_punto_muestreo__id_etapa__id_planta',
+        )
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response.data['no_leidas'] = self.get_queryset().filter(leida=False).count()
+        return response
+
+    @action(detail=False, methods=['post'])
+    def leer(self, request):
+        """Marca como leído el aviso de id_anormalidad, o todos si no se indica."""
+        serializer = LeerNotificacionesSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        avisos = self.get_queryset().filter(leida=False, **serializer.validated_data)
+        # select_related no se puede combinar con update
+        Notificacion.objects.filter(pk__in=avisos.values('pk')).update(leida=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)

@@ -166,5 +166,13 @@
       "id_rol": 3,
       "id_menu": 19
     }
+  },
+  {
+    "model": "security.rolmenus",
+    "pk": 24,
+    "fields": {
+      "id_rol": 3,
+      "id_menu": 20
+    }
   }
 ]

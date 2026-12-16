@@ -8,27 +8,22 @@ from django.utils import timezone
 
 from apps.security.models import UsuarioRol
 
+from .avisos import avisar
 from .models import (
+    AccionCorrectiva,
     Anormalidad,
     CorreccionMonitoreo,
     LimiteParametro,
     Monitoreo,
+    Notificacion,
     ParametroPuntoMuestreo,
     TipoError,
 )
+from .textos import decimal_a_texto, nombre_de
 
 # Días hacia atrás en que aún se puede registrar una medición atrasada
 DIAS_REGISTRO_ATRASADO = 7
 ROLES_CORRECCION = ['ADMINISTRADOR', 'SUPERVISOR']
-
-
-def decimal_a_texto(valor):
-    """7.2000 → '7.2'. None se mantiene."""
-    return None if valor is None else format(valor.normalize(), 'f')
-
-
-def nombre_de(usuario):
-    return usuario.get_full_name().strip() if usuario else ''
 
 
 def error_valor_imposible(parametro, valor):
@@ -100,14 +95,15 @@ def limites_de(asignaciones):
 
 
 def sincronizar_anormalidad(monitoreo):
-    """Crea la anormalidad de un valor fuera de límite o la retira si se corrigió."""
+    """Crea la anormalidad de un valor fuera de límite o la retira si se corrigió.
+
+    Devuelve la anormalidad solo si es nueva, para avisar una única vez.
+    """
     existentes = Anormalidad.objects.filter(id_monitoreo=monitoreo)
     if not monitoreo.fuera_de_rango:
         # Si ya tiene acciones correctivas se conserva como parte del seguimiento
         existentes.filter(accioncorrectiva__isnull=True).delete()
-        return
-    if existentes.exists():
-        return
+        return None
     superior = monitoreo.limite_superior
     nombre = (
         'Valor sobre el límite superior'
@@ -117,7 +113,11 @@ def sincronizar_anormalidad(monitoreo):
     tipo = TipoError.objects.filter(nombre_tipo_error=nombre).first()
     if tipo is None:
         tipo = TipoError.objects.create(nombre_tipo_error=nombre)
-    Anormalidad.objects.create(
+    if existentes.exists():
+        # La corrección pudo pasar de un extremo del límite al otro
+        existentes.update(id_tipo_error=tipo)
+        return None
+    return Anormalidad.objects.create(
         id_monitoreo=monitoreo,
         id_tipo_error=tipo,
         fecha_anormalidad=monitoreo.fecha_monitoreo,
@@ -284,7 +284,8 @@ def _error_ya_registrado(previo, valor, usuario):
 def registrar_mediciones(fecha, registros, usuario):
     """Guarda todas las mediciones o ninguna.
 
-    Devuelve (creados, errores), con errores = {id_asignacion: [mensaje]}.
+    Devuelve (creados, errores, avisados): errores = {id_asignacion: [mensaje]} y
+    avisados = personas a las que se avisó de los valores fuera de límite.
     Reenviar lo mismo es inofensivo: si la respuesta se perdió por mala señal,
     el operador puede volver a guardar sin duplicar ni recibir un error.
     """
@@ -341,11 +342,15 @@ def registrar_mediciones(fecha, registros, usuario):
             nuevos.append(monitoreo)
 
         if errores:
-            return [], errores
+            return [], errores, 0
+        anormalidades = []
         for monitoreo in nuevos:
             monitoreo.save()
-            sincronizar_anormalidad(monitoreo)
-    return nuevos, {}
+            anormalidad = sincronizar_anormalidad(monitoreo)
+            if anormalidad:
+                anormalidades.append(anormalidad)
+        avisados = avisar(anormalidades)
+    return nuevos, {}, avisados
 
 
 def corregir_medicion(monitoreo, valor, motivo, usuario):
@@ -362,4 +367,50 @@ def corregir_medicion(monitoreo, valor, motivo, usuario):
         monitoreo.valor_monitoreo = valor
         monitoreo.evaluar_rango()
         monitoreo.save(update_fields=['valor_monitoreo', 'fuera_de_rango'])
-        sincronizar_anormalidad(monitoreo)
+        anormalidad = sincronizar_anormalidad(monitoreo)
+        if anormalidad:
+            avisar([anormalidad])
+
+
+def registrar_accion(anormalidad, descripcion, fecha, cerrar, usuario):
+    """Agrega una acción correctiva; con cerrar=True la da por resuelta.
+
+    Devuelve False si la anormalidad ya estaba cerrada.
+    """
+    with transaction.atomic():
+        anormalidad = Anormalidad.objects.select_for_update().get(pk=anormalidad.pk)
+        if anormalidad.estado == Anormalidad.Estado.CERRADA:
+            return False
+        AccionCorrectiva.objects.create(
+            id_anormalidad=anormalidad,
+            descripcion=descripcion,
+            fecha_accion_correctiva=fecha,
+            id_usuario=usuario,
+        )
+        anormalidad.estado = (
+            Anormalidad.Estado.CERRADA if cerrar else Anormalidad.Estado.EN_ATENCION
+        )
+        anormalidad.fecha_cierre = timezone.now() if cerrar else None
+        anormalidad.save()
+        if cerrar:
+            # Ya no hay nada que atender: el aviso deja de estar pendiente para todos
+            Notificacion.objects.filter(id_anormalidad=anormalidad).update(leida=True)
+    return True
+
+
+def reabrir_anormalidad(anormalidad, motivo, usuario):
+    """Vuelve a atención dejando el motivo en el seguimiento."""
+    with transaction.atomic():
+        anormalidad = Anormalidad.objects.select_for_update().get(pk=anormalidad.pk)
+        if anormalidad.estado != Anormalidad.Estado.CERRADA:
+            return False
+        AccionCorrectiva.objects.create(
+            id_anormalidad=anormalidad,
+            descripcion=f'Reabierta: {motivo}',
+            fecha_accion_correctiva=timezone.now(),
+            id_usuario=usuario,
+        )
+        anormalidad.estado = Anormalidad.Estado.EN_ATENCION
+        anormalidad.fecha_cierre = None
+        anormalidad.save()
+    return True

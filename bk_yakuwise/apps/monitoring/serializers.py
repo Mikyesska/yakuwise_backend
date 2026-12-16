@@ -1,5 +1,7 @@
 import re
+from datetime import timedelta
 
+from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
@@ -12,6 +14,7 @@ from .models import (
     LimiteParametro,
     Monitoreo,
     Norma,
+    Notificacion,
     Parametro,
     ParametroPuntoMuestreo,
     Planta,
@@ -21,12 +24,8 @@ from .models import (
     TipoPlanta,
     UnidadMedida,
 )
-from .services import (
-    decimal_a_texto,
-    error_fecha,
-    error_valor_imposible,
-    nombre_de,
-)
+from .services import error_fecha, error_valor_imposible
+from .textos import decimal_a_texto, nombre_de, texto_limite
 
 
 class FrecuenciaMonitoreoSerializer(serializers.ModelSerializer):
@@ -728,13 +727,112 @@ class CorregirMonitoreoSerializer(serializers.Serializer):
         return value
 
 
-class AnormalidadSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Anormalidad
-        fields = '__all__'
-
-
 class AccionCorrectivaSerializer(serializers.ModelSerializer):
+    usuario = serializers.SerializerMethodField()
+
     class Meta:
         model = AccionCorrectiva
-        fields = '__all__'
+        fields = [
+            'id_accion_correctiva',
+            'descripcion',
+            'fecha_accion_correctiva',
+            'fecha_creacion',
+            'usuario',
+        ]
+
+    def get_usuario(self, obj):
+        return nombre_de(obj.id_usuario)
+
+
+class AnormalidadSerializer(serializers.ModelSerializer):
+    """Anormalidad con su medición y su seguimiento (solo lectura)."""
+
+    RUTA_PLANTA = 'id_monitoreo.id_parametro_punto_muestreo.id_punto_muestreo.id_etapa'
+
+    id_anormalidad = serializers.IntegerField(source='id_anormmalidad')
+    tipo_error = serializers.CharField(source='id_tipo_error.nombre_tipo_error')
+    estado_display = serializers.CharField(source='get_estado_display')
+    nombre_planta = serializers.CharField(
+        source=f'{RUTA_PLANTA}.id_planta.nombre_planta'
+    )
+    nombre_proyecto = serializers.CharField(
+        source=f'{RUTA_PLANTA}.id_planta.proyecto.nombre_proyecto'
+    )
+    medicion = MonitoreoSerializer(source='id_monitoreo')
+    acciones = AccionCorrectivaSerializer(source='accioncorrectiva_set', many=True)
+
+    class Meta:
+        model = Anormalidad
+        fields = [
+            'id_anormalidad',
+            'fecha_anormalidad',
+            'tipo_error',
+            'estado',
+            'estado_display',
+            'fecha_cierre',
+            'nombre_proyecto',
+            'nombre_planta',
+            'medicion',
+            'acciones',
+        ]
+
+
+class RegistrarAccionSerializer(serializers.Serializer):
+    descripcion = serializers.CharField(max_length=2000)
+    fecha = serializers.DateTimeField(required=False)
+    cerrar = serializers.BooleanField(default=False)
+
+    def validate_fecha(self, value):
+        # Margen por si el reloj del equipo está algo adelantado
+        if value > timezone.now() + timedelta(minutes=5):
+            raise serializers.ValidationError('La fecha no puede ser futura.')
+        medicion = self.context['anormalidad'].id_monitoreo
+        if timezone.localdate(value) < medicion.fecha_programada:
+            raise serializers.ValidationError(
+                'La acción no puede ser anterior al día de la medición.'
+            )
+        return value
+
+    def validate(self, data):
+        data.setdefault('fecha', timezone.now())
+        return data
+
+
+class ReabrirAnormalidadSerializer(serializers.Serializer):
+    motivo = serializers.CharField(max_length=300)
+
+
+class LeerNotificacionesSerializer(serializers.Serializer):
+    id_anormalidad = serializers.IntegerField(required=False)
+
+
+class NotificacionSerializer(serializers.ModelSerializer):
+    id_anormalidad = serializers.IntegerField(source='id_anormalidad_id')
+    titulo = serializers.SerializerMethodField()
+    detalle = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notificacion
+        fields = [
+            'id_notificacion',
+            'id_anormalidad',
+            'titulo',
+            'detalle',
+            'leida',
+            'fecha_creacion',
+        ]
+
+    def get_titulo(self, obj):
+        asignacion = obj.id_anormalidad.id_monitoreo.id_parametro_punto_muestreo
+        return f'{asignacion.id_parametro.nombre_parametro} fuera del límite'
+
+    def get_detalle(self, obj):
+        monitoreo = obj.id_anormalidad.id_monitoreo
+        asignacion = monitoreo.id_parametro_punto_muestreo
+        punto = asignacion.id_punto_muestreo
+        unidad = asignacion.id_parametro.id_unidad_medida.abreviatura
+        limite = texto_limite(monitoreo.limite_inferior, monitoreo.limite_superior)
+        return (
+            f'{decimal_a_texto(monitoreo.valor_monitoreo)} {unidad} ({limite}) en '
+            f'{punto.nombre_punto_muestreo}, {punto.id_etapa.id_planta.nombre_planta}'
+        )

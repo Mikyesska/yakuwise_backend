@@ -7,7 +7,9 @@
       "abreviatura": "pH",
       "id_unidad_medida": 4,
       "id_tipo_parametro": 1,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": "14"
     }
   },
   {
@@ -18,7 +20,9 @@
       "abreviatura": "T",
       "id_unidad_medida": 3,
       "id_tipo_parametro": 1,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": "100"
     }
   },
   {
@@ -29,7 +33,9 @@
       "abreviatura": "DBO5",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 2,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -40,7 +46,9 @@
       "abreviatura": "DQO",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 2,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -51,7 +59,9 @@
       "abreviatura": "SST",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 1,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -62,7 +72,9 @@
       "abreviatura": "CF",
       "id_unidad_medida": 6,
       "id_tipo_parametro": 5,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -73,7 +85,9 @@
       "abreviatura": "N-NH3",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 2,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -84,7 +98,9 @@
       "abreviatura": "P-Total",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 2,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -95,7 +111,9 @@
       "abreviatura": "CE",
       "id_unidad_medida": 5,
       "id_tipo_parametro": 1,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -106,7 +124,9 @@
       "abreviatura": "OD",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 1,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -117,7 +137,9 @@
       "abreviatura": "NTU",
       "id_unidad_medida": 9,
       "id_tipo_parametro": 1,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -128,7 +150,9 @@
       "abreviatura": "SDT",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 1,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -139,7 +163,9 @@
       "abreviatura": "AyG",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 2,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -150,7 +176,9 @@
       "abreviatura": "Cl-",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 2,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   },
   {
@@ -161,7 +189,9 @@
       "abreviatura": "SO4-2",
       "id_unidad_medida": 1,
       "id_tipo_parametro": 2,
-      "estado": true
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
     }
   }
 ]

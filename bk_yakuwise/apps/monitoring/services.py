@@ -1,0 +1,365 @@
+"""Reglas del registro de monitoreo en campo."""
+
+from datetime import timedelta
+
+from django.db import transaction
+from django.db.models import OuterRef, Q, Subquery
+from django.utils import timezone
+
+from apps.security.models import UsuarioRol
+
+from .models import (
+    Anormalidad,
+    CorreccionMonitoreo,
+    LimiteParametro,
+    Monitoreo,
+    ParametroPuntoMuestreo,
+    TipoError,
+)
+
+# Días hacia atrás en que aún se puede registrar una medición atrasada
+DIAS_REGISTRO_ATRASADO = 7
+ROLES_CORRECCION = ['ADMINISTRADOR', 'SUPERVISOR']
+
+
+def decimal_a_texto(valor):
+    """7.2000 → '7.2'. None se mantiene."""
+    return None if valor is None else format(valor.normalize(), 'f')
+
+
+def nombre_de(usuario):
+    return usuario.get_full_name().strip() if usuario else ''
+
+
+def error_valor_imposible(parametro, valor):
+    """Mensaje si el valor no es físicamente posible; None si lo es."""
+    minimo, maximo = parametro.valor_minimo, parametro.valor_maximo
+    bajo = minimo is not None and valor < minimo
+    alto = maximo is not None and valor > maximo
+    if not bajo and not alto:
+        return None
+    if minimo is not None and maximo is not None:
+        rango = f'entre {decimal_a_texto(minimo)} y {decimal_a_texto(maximo)}'
+    elif minimo is not None:
+        rango = f'mayor o igual a {decimal_a_texto(minimo)}'
+    else:
+        rango = f'menor o igual a {decimal_a_texto(maximo)}'
+    return f'Valor imposible para {parametro.nombre_parametro}: debe ser {rango}.'
+
+
+def error_fecha(fecha):
+    hoy = timezone.localdate()
+    if fecha > hoy:
+        return 'No se puede registrar en una fecha futura.'
+    if fecha < hoy - timedelta(days=DIAS_REGISTRO_ATRASADO):
+        return f'Solo se puede registrar hasta {DIAS_REGISTRO_ATRASADO} días atrás.'
+    return None
+
+
+def puede_corregir_todo(usuario):
+    return (
+        usuario.is_superuser
+        or UsuarioRol.objects.filter(
+            id_usuario=usuario,
+            estado=True,
+            id_rol__estado=True,
+            id_rol__nombre_rol__in=ROLES_CORRECCION,
+        ).exists()
+    )
+
+
+def puede_corregir(monitoreo, usuario, corrige_todo):
+    """Supervisión corrige siempre; el operador, lo suyo y el mismo día."""
+    return corrige_todo or (
+        monitoreo.id_usuario_id == usuario.pk
+        and timezone.localdate(monitoreo.fecha_monitoreo) == timezone.localdate()
+    )
+
+
+def asignaciones_vigentes():
+    """Parámetros por punto cuya configuración está activa en toda la cadena."""
+    return ParametroPuntoMuestreo.objects.filter(
+        id_parametro__estado=True,
+        id_frecuencia__estado=True,
+        id_horario__estado=True,
+        id_punto_muestreo__estado=True,
+        id_punto_muestreo__id_etapa__estado=True,
+        id_punto_muestreo__id_etapa__id_planta__estado=True,
+    )
+
+
+def limites_de(asignaciones):
+    """{(id_parametro, id_punto): LimiteParametro activo}"""
+    puntos = {a.id_punto_muestreo_id for a in asignaciones}
+    return {
+        (limite.id_parametro_id, limite.id_punto_muestreo_id): limite
+        for limite in LimiteParametro.objects.filter(
+            id_punto_muestreo__in=puntos, estado=True
+        ).select_related('id_norma')
+    }
+
+
+def sincronizar_anormalidad(monitoreo):
+    """Crea la anormalidad de un valor fuera de límite o la retira si se corrigió."""
+    existentes = Anormalidad.objects.filter(id_monitoreo=monitoreo)
+    if not monitoreo.fuera_de_rango:
+        # Si ya tiene acciones correctivas se conserva como parte del seguimiento
+        existentes.filter(accioncorrectiva__isnull=True).delete()
+        return
+    if existentes.exists():
+        return
+    superior = monitoreo.limite_superior
+    nombre = (
+        'Valor sobre el límite superior'
+        if superior is not None and monitoreo.valor_monitoreo > superior
+        else 'Valor bajo el límite inferior'
+    )
+    tipo = TipoError.objects.filter(nombre_tipo_error=nombre).first()
+    if tipo is None:
+        tipo = TipoError.objects.create(nombre_tipo_error=nombre)
+    Anormalidad.objects.create(
+        id_monitoreo=monitoreo,
+        id_tipo_error=tipo,
+        fecha_anormalidad=monitoreo.fecha_monitoreo,
+    )
+
+
+def _ultima_medicion_antes_de(fecha):
+    """Valor previo del mismo parámetro en el mismo punto: referencia del operador."""
+    return Subquery(
+        Monitoreo.objects.filter(
+            id_parametro_punto_muestreo__id_parametro=OuterRef('id_parametro'),
+            id_parametro_punto_muestreo__id_punto_muestreo=OuterRef(
+                'id_punto_muestreo'
+            ),
+        )
+        .filter(
+            Q(fecha_programada__lt=fecha)
+            | Q(
+                fecha_programada=fecha,
+                id_parametro_punto_muestreo__id_horario__hora__lt=OuterRef(
+                    'id_horario__hora'
+                ),
+            )
+        )
+        .order_by('-fecha_programada', '-id_parametro_punto_muestreo__id_horario__hora')
+        .values('valor_monitoreo')[:1]
+    )
+
+
+def _fila_parametro(asignacion, limite, registro, fecha, usuario, corrige_todo):
+    parametro = asignacion.id_parametro
+    frecuencia = asignacion.id_frecuencia
+    fila = {
+        'id_parametro_punto_muestreo': asignacion.pk,
+        'nombre_parametro': parametro.nombre_parametro,
+        'abreviatura': parametro.abreviatura,
+        'unidad': parametro.id_unidad_medida.abreviatura,
+        'nombre_frecuencia': frecuencia.nombre_frecuencia,
+        'programado': fecha.isoweekday() in (frecuencia.dias_semana or []),
+        'valor_minimo': decimal_a_texto(parametro.valor_minimo),
+        'valor_maximo': decimal_a_texto(parametro.valor_maximo),
+        'valor_anterior': decimal_a_texto(asignacion.valor_anterior),
+        'limite': None,
+        'registro': None,
+    }
+    if registro:
+        # Se muestran los límites con los que se evaluó, no los actuales
+        fila['registro'] = {
+            'id_monitoreo': registro.pk,
+            'valor': decimal_a_texto(registro.valor_monitoreo),
+            'fuera_de_rango': registro.fuera_de_rango,
+            'limite_inferior': decimal_a_texto(registro.limite_inferior),
+            'limite_superior': decimal_a_texto(registro.limite_superior),
+            'observacion': registro.observacion,
+            'usuario': nombre_de(registro.id_usuario),
+            'fecha_monitoreo': registro.fecha_monitoreo.isoformat(),
+            'corregido': bool(registro.correcciones.all()),
+            'puede_corregir': puede_corregir(registro, usuario, corrige_todo),
+        }
+    if limite:
+        fila['limite'] = {
+            'limite_inferior': decimal_a_texto(limite.limite_inferior),
+            'limite_superior': decimal_a_texto(limite.limite_superior),
+            'fuente': limite.fuente,
+            'fuente_display': limite.fuente_display,
+        }
+    return fila
+
+
+def construir_jornada(planta, fecha, usuario):
+    """Hoja de registro del día: horarios → puntos → parámetros con su medición."""
+    registros = {
+        m.id_parametro_punto_muestreo_id: m
+        for m in Monitoreo.objects.filter(
+            fecha_programada=fecha,
+            id_parametro_punto_muestreo__id_punto_muestreo__id_etapa__id_planta=planta,
+        )
+        .select_related('id_usuario__id_persona')
+        .prefetch_related('correcciones')
+    }
+    # Lo ya medido se muestra aunque luego se haya desactivado su configuración
+    asignaciones = list(
+        ParametroPuntoMuestreo.objects.filter(
+            Q(pk__in=asignaciones_vigentes().values('pk')) | Q(pk__in=list(registros)),
+            id_punto_muestreo__id_etapa__id_planta=planta,
+        )
+        .select_related(
+            'id_parametro__id_unidad_medida',
+            'id_frecuencia',
+            'id_horario',
+            'id_punto_muestreo__id_etapa',
+        )
+        .annotate(valor_anterior=_ultima_medicion_antes_de(fecha))
+        .order_by(
+            'id_horario__hora',
+            'id_horario_id',
+            'id_punto_muestreo__id_etapa__orden',
+            'id_punto_muestreo__id_etapa_id',
+            'id_punto_muestreo__orden',
+            'id_punto_muestreo_id',
+            'id_parametro__nombre_parametro',
+        )
+    )
+    limites = limites_de(asignaciones)
+    corrige_todo = puede_corregir_todo(usuario)
+
+    horarios = {}
+    for asignacion in asignaciones:
+        horario = asignacion.id_horario
+        punto = asignacion.id_punto_muestreo
+        grupo = horarios.setdefault(
+            horario.pk,
+            {
+                'id_horario': horario.pk,
+                'nombre_horario': horario.nombre_horario,
+                'hora': horario.hora.strftime('%H:%M'),
+                'puntos': {},
+            },
+        )
+        grupo['puntos'].setdefault(
+            punto.pk,
+            {
+                'id_punto_muestreo': punto.pk,
+                'nombre_punto_muestreo': punto.nombre_punto_muestreo,
+                'nombre_etapa': punto.id_etapa.nombre_etapa,
+                'parametros': [],
+            },
+        )['parametros'].append(
+            _fila_parametro(
+                asignacion,
+                limites.get((asignacion.id_parametro_id, punto.pk)),
+                registros.get(asignacion.pk),
+                fecha,
+                usuario,
+                corrige_todo,
+            )
+        )
+
+    return {
+        'id_planta': planta.pk,
+        'nombre_planta': planta.nombre_planta,
+        'fecha': fecha.isoformat(),
+        'hoy': timezone.localdate().isoformat(),
+        'se_puede_registrar': error_fecha(fecha) is None,
+        'dias_registro_atrasado': DIAS_REGISTRO_ATRASADO,
+        'horarios': [
+            {**grupo, 'puntos': list(grupo['puntos'].values())}
+            for grupo in horarios.values()
+        ],
+    }
+
+
+def _error_ya_registrado(previo, valor, usuario):
+    """None si es un reenvío idéntico del mismo usuario."""
+    if previo.id_usuario_id == usuario.pk and previo.valor_monitoreo == valor:
+        return None
+    autor = nombre_de(previo.id_usuario) or 'otro usuario'
+    return (
+        f'Ya fue registrado por {autor} con valor '
+        f'{decimal_a_texto(previo.valor_monitoreo)}.'
+    )
+
+
+def registrar_mediciones(fecha, registros, usuario):
+    """Guarda todas las mediciones o ninguna.
+
+    Devuelve (creados, errores), con errores = {id_asignacion: [mensaje]}.
+    Reenviar lo mismo es inofensivo: si la respuesta se perdió por mala señal,
+    el operador puede volver a guardar sin duplicar ni recibir un error.
+    """
+    ids = [r['id_parametro_punto_muestreo'] for r in registros]
+    errores = {}
+    nuevos = []
+    with transaction.atomic():
+        # El bloqueo ordena los envíos simultáneos sobre las mismas asignaciones
+        asignaciones = {
+            a.pk: a
+            for a in asignaciones_vigentes()
+            .filter(pk__in=ids)
+            .select_related('id_parametro')
+            .order_by('pk')
+            .select_for_update(of=('self',))
+        }
+        previos = {
+            m.id_parametro_punto_muestreo_id: m
+            for m in Monitoreo.objects.filter(
+                id_parametro_punto_muestreo__in=ids, fecha_programada=fecha
+            ).select_related('id_usuario__id_persona')
+        }
+        limites = limites_de(asignaciones.values())
+
+        for registro in registros:
+            pk, valor = registro['id_parametro_punto_muestreo'], registro['valor']
+            asignacion = asignaciones.get(pk)
+            if pk in previos:
+                error = _error_ya_registrado(previos[pk], valor, usuario)
+                if error:
+                    errores[pk] = [error]
+                continue
+            if asignacion is None:
+                errores[pk] = ['Este parámetro ya no está activo en el punto.']
+                continue
+            error = error_valor_imposible(asignacion.id_parametro, valor)
+            if error:
+                errores[pk] = [error]
+                continue
+
+            limite = limites.get(
+                (asignacion.id_parametro_id, asignacion.id_punto_muestreo_id)
+            )
+            monitoreo = Monitoreo(
+                id_parametro_punto_muestreo=asignacion,
+                fecha_programada=fecha,
+                valor_monitoreo=valor,
+                observacion=registro['observacion'],
+                limite_inferior=limite.limite_inferior if limite else None,
+                limite_superior=limite.limite_superior if limite else None,
+                id_usuario=usuario,
+            )
+            monitoreo.evaluar_rango()
+            nuevos.append(monitoreo)
+
+        if errores:
+            return [], errores
+        for monitoreo in nuevos:
+            monitoreo.save()
+            sincronizar_anormalidad(monitoreo)
+    return nuevos, {}
+
+
+def corregir_medicion(monitoreo, valor, motivo, usuario):
+    """Cambia el valor dejando rastro del anterior, el motivo y el autor."""
+    with transaction.atomic():
+        monitoreo = Monitoreo.objects.select_for_update().get(pk=monitoreo.pk)
+        CorreccionMonitoreo.objects.create(
+            id_monitoreo=monitoreo,
+            valor_anterior=monitoreo.valor_monitoreo,
+            valor_nuevo=valor,
+            motivo=motivo,
+            id_usuario=usuario,
+        )
+        monitoreo.valor_monitoreo = valor
+        monitoreo.evaluar_rango()
+        monitoreo.save(update_fields=['valor_monitoreo', 'fuera_de_rango'])
+        sincronizar_anormalidad(monitoreo)

@@ -1,13 +1,21 @@
 from django.db import transaction
 from django.db.models import ProtectedError
 from django.shortcuts import get_object_or_404
-from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework import filters, status, viewsets
+from django.utils import timezone
+from django.utils.dateparse import parse_date
+from django_filters.rest_framework import (
+    DateFilter,
+    DjangoFilterBackend,
+    FilterSet,
+    NumberFilter,
+)
+from rest_framework import filters, mixins, status, viewsets
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
+from apps.security.models import RolMenus, UsuarioRol
 from apps.security.views import CustomPagination
 
 from .models import (
@@ -32,6 +40,7 @@ from .serializers import (
     AccionCorrectivaSerializer,
     AnormalidadSerializer,
     AsignarParametroSerializer,
+    CorregirMonitoreoSerializer,
     EtapaSerializer,
     FrecuenciaMonitoreoSerializer,
     HorarioMonitoreoSerializer,
@@ -42,10 +51,18 @@ from .serializers import (
     ParametroSerializer,
     PlantaSerializer,
     PuntoMuestreoSerializer,
+    RegistrarMonitoreoSerializer,
     TipoErrorSerializer,
     TipoParametroSerializer,
     TipoPlantaSerializer,
     UnidadMedidaSerializer,
+)
+from .services import (
+    construir_jornada,
+    corregir_medicion,
+    puede_corregir,
+    puede_corregir_todo,
+    registrar_mediciones,
 )
 
 
@@ -184,6 +201,8 @@ class UnidadMedidaViewSet(viewsets.ModelViewSet):
 class TipoErrorViewSet(viewsets.ModelViewSet):
     queryset = TipoError.objects.all()
     serializer_class = TipoErrorSerializer
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
 
 class TipoPlantaViewSet(viewsets.ModelViewSet):
@@ -503,6 +522,8 @@ class PuntoMuestreoViewSet(viewsets.ModelViewSet):
 class LimiteParametroViewSet(viewsets.ModelViewSet):
     queryset = LimiteParametro.objects.all()
     serializer_class = LimiteParametroSerializer
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
 
 class ParametroPuntoMuestreoViewSet(viewsets.ModelViewSet):
@@ -543,16 +564,145 @@ class ParametroPuntoMuestreoViewSet(viewsets.ModelViewSet):
         return super().destroy(request, *args, **kwargs)
 
 
-class MonitoreoViewSet(viewsets.ModelViewSet):
-    queryset = Monitoreo.objects.all()
+class AccesoMonitoreo(BasePermission):
+    """Permite el acceso a quien tiene el menú Monitoreos en alguno de sus roles."""
+
+    message = 'Tu rol no tiene acceso al registro de monitoreo.'
+    RUTA = '/api/monitoreo/monitoreos'
+
+    def has_permission(self, request, view):
+        if request.user.is_superuser:
+            return True
+        roles = UsuarioRol.objects.filter(
+            id_usuario=request.user, estado=True, id_rol__estado=True
+        ).values('id_rol')
+        return RolMenus.objects.filter(
+            id_rol__in=roles, id_menu__ruta=self.RUTA, id_menu__estado=True
+        ).exists()
+
+
+class MonitoreoFilter(FilterSet):
+    planta = NumberFilter(
+        field_name='id_parametro_punto_muestreo__id_punto_muestreo__id_etapa__id_planta'
+    )
+    desde = DateFilter(field_name='fecha_programada', lookup_expr='gte')
+    hasta = DateFilter(field_name='fecha_programada', lookup_expr='lte')
+
+    class Meta:
+        model = Monitoreo
+        fields = ['fuera_de_rango']
+
+
+class MonitoreoViewSet(
+    mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet
+):
+    """Registro de mediciones en campo y su historial.
+
+    No hay edición ni borrado libres: un valor solo cambia con una corrección,
+    que guarda el valor anterior, el motivo y quién la hizo.
+    """
+
+    queryset = (
+        Monitoreo.objects.select_related(
+            'id_parametro_punto_muestreo__id_parametro__id_unidad_medida',
+            'id_parametro_punto_muestreo__id_punto_muestreo__id_etapa',
+            'id_parametro_punto_muestreo__id_horario',
+            'id_usuario__id_persona',
+        )
+        .prefetch_related('correcciones__id_usuario__id_persona')
+        .order_by(
+            '-fecha_programada',
+            '-id_parametro_punto_muestreo__id_horario__hora',
+            'id_monitoreo',
+        )
+    )
     serializer_class = MonitoreoSerializer
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter]
+    filterset_class = MonitoreoFilter
+    search_fields = [
+        'id_parametro_punto_muestreo__id_parametro__nombre_parametro',
+        'id_parametro_punto_muestreo__id_parametro__abreviatura',
+        'id_parametro_punto_muestreo__id_punto_muestreo__nombre_punto_muestreo',
+    ]
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated, AccesoMonitoreo]
+    pagination_class = CustomPagination
+
+    @action(detail=False, methods=['get'])
+    def jornada(self, request):
+        """Hoja de registro de una planta en un día: ?planta=1&fecha=2026-12-15."""
+        hoy = timezone.localdate()
+        try:
+            id_planta = int(request.query_params.get('planta', ''))
+            fecha = parse_date(request.query_params.get('fecha', hoy.isoformat()))
+        except ValueError:
+            id_planta = fecha = None
+        if id_planta is None or fecha is None:
+            return Response(
+                {'error': 'Indique una planta y una fecha válidas.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        planta = get_object_or_404(Planta, pk=id_planta)
+        return Response(construir_jornada(planta, fecha, request.user))
+
+    @action(detail=False, methods=['post'])
+    def registrar(self, request):
+        """Guarda las mediciones enviadas: todas o ninguna."""
+        serializer = RegistrarMonitoreoSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        creados, errores = registrar_mediciones(
+            serializer.validated_data['fecha'],
+            serializer.validated_data['registros'],
+            request.user,
+        )
+        if errores:
+            return Response(
+                {
+                    'error': 'No se guardó. Revise los valores marcados.',
+                    'detalles': errores,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {
+                'registrados': len(creados),
+                'fuera_de_rango': sum(m.fuera_de_rango for m in creados),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=['post'])
+    def corregir(self, request, pk=None):
+        monitoreo = self.get_object()
+        if not puede_corregir(
+            monitoreo, request.user, puede_corregir_todo(request.user)
+        ):
+            return Response(
+                {
+                    'error': (
+                        'Solo puede corregir sus propias mediciones el mismo día. '
+                        'Solicite la corrección a supervisión.'
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = CorregirMonitoreoSerializer(
+            data=request.data, context={'monitoreo': monitoreo}
+        )
+        serializer.is_valid(raise_exception=True)
+        corregir_medicion(monitoreo, **serializer.validated_data, usuario=request.user)
+        return Response(self.get_serializer(self.get_object()).data)
 
 
 class AnormalidadViewSet(viewsets.ModelViewSet):
     queryset = Anormalidad.objects.all()
     serializer_class = AnormalidadSerializer
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
 
 
 class AccionCorrectivaViewSet(viewsets.ModelViewSet):
     queryset = AccionCorrectiva.objects.all()
     serializer_class = AccionCorrectivaSerializer
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]

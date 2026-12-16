@@ -3,6 +3,7 @@ from django.contrib import admin
 from .models import (
     AccionCorrectiva,
     Anormalidad,
+    CorreccionMonitoreo,
     Etapa,
     FrecuenciaMonitoreo,
     HorarioMonitoreo,
@@ -21,6 +22,7 @@ from .models import (
 # Register your models here.
 admin.site.register(Anormalidad)
 admin.site.register(AccionCorrectiva)
+admin.site.register(CorreccionMonitoreo)
 admin.site.register(Etapa)
 admin.site.register(FrecuenciaMonitoreo)
 admin.site.register(HorarioMonitoreo)

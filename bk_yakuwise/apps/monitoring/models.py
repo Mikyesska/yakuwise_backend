@@ -1,9 +1,15 @@
 from decimal import Decimal
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 
 from apps.project.models import Proyecto
+
+
+def todos_los_dias():
+    return [1, 2, 3, 4, 5, 6, 7]
 
 
 # Modelo frecuencia de monitoreo
@@ -12,6 +18,8 @@ class FrecuenciaMonitoreo(models.Model):
     nombre_frecuencia = models.CharField(max_length=100)
     abreviatura = models.CharField(max_length=10)
     descripcion = models.TextField(blank=True)
+    # Días ISO en que toca medir (1 = lunes … 7 = domingo). Vacío = sin día fijo.
+    dias_semana = models.JSONField(default=todos_los_dias, blank=True)
     estado = models.BooleanField()
 
     class Meta:
@@ -83,6 +91,14 @@ class Parametro(models.Model):
     id_tipo_parametro = models.ForeignKey(
         "TipoParametro", on_delete=models.PROTECT, db_column="id_tipo_parametro"
     )
+    # Rango físicamente posible (p. ej. pH 0 a 14): fuera de él es error de digitación.
+    # No confundir con LimiteParametro, que es el rango permisible en cada punto.
+    valor_minimo = models.DecimalField(
+        max_digits=14, decimal_places=4, null=True, blank=True
+    )
+    valor_maximo = models.DecimalField(
+        max_digits=14, decimal_places=4, null=True, blank=True
+    )
     estado = models.BooleanField(default=True)
 
     class Meta:
@@ -126,11 +142,29 @@ class ParametroPuntoMuestreo(models.Model):
         return f"{self.id_parametro} – {self.id_punto_muestreo} ({self.id_horario})"
 
 
-# Modelo de monitoreo
+# Modelo de monitoreo: valor medido por el operador en un punto, horario y día
 class Monitoreo(models.Model):
     id_monitoreo = models.AutoField(primary_key=True)
-    valor_monitoreo = models.IntegerField()
+    valor_monitoreo = models.DecimalField(max_digits=14, decimal_places=4)
+    # Día al que corresponde la medición; fecha_monitoreo es cuándo se registró
+    fecha_programada = models.DateField(default=timezone.localdate)
     fecha_monitoreo = models.DateTimeField(auto_now_add=True)
+    observacion = models.CharField(max_length=500, blank=True, default='')
+    # Límites vigentes al registrar: el historial no cambia si luego se editan
+    limite_inferior = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True
+    )
+    limite_superior = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True
+    )
+    fuera_de_rango = models.BooleanField(default=False)
+    id_usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='monitoreos',
+        db_column='id_usuario',
+        null=True,
+    )
     id_parametro_punto_muestreo = models.ForeignKey(
         'ParametroPuntoMuestreo',
         on_delete=models.CASCADE,
@@ -141,9 +175,52 @@ class Monitoreo(models.Model):
         db_table = 'monitoreo'
         verbose_name = "Monitoreo"
         verbose_name_plural = "Monitoreos"
+        constraints = [
+            models.UniqueConstraint(
+                fields=['id_parametro_punto_muestreo', 'fecha_programada'],
+                name='uq_monitoreo_asignacion_fecha',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['fecha_programada'], name='ix_monitoreo_fecha'),
+        ]
 
     def __str__(self):
-        return self.id_monitoreo
+        return f"Monitoreo {self.id_monitoreo}: {self.valor_monitoreo}"
+
+    def evaluar_rango(self):
+        """Actualiza fuera_de_rango según los límites guardados en el registro."""
+        inferior, superior = self.limite_inferior, self.limite_superior
+        self.fuera_de_rango = (
+            inferior is not None and self.valor_monitoreo < inferior
+        ) or (superior is not None and self.valor_monitoreo > superior)
+
+
+# Modelo corrección de monitoreo: deja rastro de cada cambio de valor
+class CorreccionMonitoreo(models.Model):
+    id_correccion = models.AutoField(primary_key=True)
+    id_monitoreo = models.ForeignKey(
+        Monitoreo,
+        on_delete=models.CASCADE,
+        related_name='correcciones',
+        db_column='id_monitoreo',
+    )
+    valor_anterior = models.DecimalField(max_digits=14, decimal_places=4)
+    valor_nuevo = models.DecimalField(max_digits=14, decimal_places=4)
+    motivo = models.CharField(max_length=300)
+    id_usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, db_column='id_usuario'
+    )
+    fecha_correccion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'correccion_monitoreo'
+        verbose_name = "Corrección de monitoreo"
+        verbose_name_plural = "Correcciones de monitoreo"
+        ordering = ['id_correccion']
+
+    def __str__(self):
+        return f"{self.valor_anterior} → {self.valor_nuevo}"
 
 
 # Modelo tipo de error
@@ -179,7 +256,7 @@ class Anormalidad(models.Model):
         verbose_name_plural = "Anormalidades"
 
     def __str__(self):
-        return self.id_anormmalidad
+        return f"Anormalidad {self.id_anormmalidad}"
 
 
 # Modelo accion correctiva
@@ -199,7 +276,7 @@ class AccionCorrectiva(models.Model):
         verbose_name_plural = "Acciones correctivas"
 
     def __str__(self):
-        return self.id_accion_correctiva
+        return f"Acción correctiva {self.id_accion_correctiva}"
 
 
 # Modelo tipo de planta

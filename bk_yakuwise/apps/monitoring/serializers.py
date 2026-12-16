@@ -5,6 +5,7 @@ from rest_framework import serializers
 from .models import (
     AccionCorrectiva,
     Anormalidad,
+    CorreccionMonitoreo,
     Etapa,
     FrecuenciaMonitoreo,
     HorarioMonitoreo,
@@ -19,6 +20,12 @@ from .models import (
     TipoParametro,
     TipoPlanta,
     UnidadMedida,
+)
+from .services import (
+    decimal_a_texto,
+    error_fecha,
+    error_valor_imposible,
+    nombre_de,
 )
 
 
@@ -62,6 +69,13 @@ class FrecuenciaMonitoreoSerializer(serializers.ModelSerializer):
 
     def validate_descripcion(self, value):
         return (value or '').strip()
+
+    def validate_dias_semana(self, value):
+        if not isinstance(value, list) or any(
+            type(dia) is not int or not 1 <= dia <= 7 for dia in value
+        ):
+            raise serializers.ValidationError('Los días de la semana no son válidos.')
+        return sorted(set(value))
 
 
 class HorarioMonitoreoSerializer(serializers.ModelSerializer):
@@ -287,6 +301,15 @@ class ParametroSerializer(serializers.ModelSerializer):
             )
 
         return abreviatura
+
+    def validate(self, data):
+        minimo = data.get('valor_minimo', getattr(self.instance, 'valor_minimo', None))
+        maximo = data.get('valor_maximo', getattr(self.instance, 'valor_maximo', None))
+        if minimo is not None and maximo is not None and minimo >= maximo:
+            raise serializers.ValidationError(
+                {'valor_maximo': ['El valor máximo debe ser mayor al mínimo.']}
+            )
+        return data
 
 
 class PlantaSerializer(serializers.ModelSerializer):
@@ -578,10 +601,131 @@ class ParametroPuntoMuestreoSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
+class CorreccionMonitoreoSerializer(serializers.ModelSerializer):
+    valor_anterior = serializers.SerializerMethodField()
+    valor_nuevo = serializers.SerializerMethodField()
+    usuario = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CorreccionMonitoreo
+        fields = [
+            'valor_anterior',
+            'valor_nuevo',
+            'motivo',
+            'usuario',
+            'fecha_correccion',
+        ]
+
+    def get_valor_anterior(self, obj):
+        return decimal_a_texto(obj.valor_anterior)
+
+    def get_valor_nuevo(self, obj):
+        return decimal_a_texto(obj.valor_nuevo)
+
+    def get_usuario(self, obj):
+        return nombre_de(obj.id_usuario)
+
+
 class MonitoreoSerializer(serializers.ModelSerializer):
+    """Fila del historial de mediciones (solo lectura)."""
+
+    nombre_parametro = serializers.CharField(
+        source='id_parametro_punto_muestreo.id_parametro.nombre_parametro'
+    )
+    unidad = serializers.CharField(
+        source='id_parametro_punto_muestreo.id_parametro.id_unidad_medida.abreviatura'
+    )
+    nombre_punto_muestreo = serializers.CharField(
+        source='id_parametro_punto_muestreo.id_punto_muestreo.nombre_punto_muestreo'
+    )
+    nombre_etapa = serializers.CharField(
+        source='id_parametro_punto_muestreo.id_punto_muestreo.id_etapa.nombre_etapa'
+    )
+    nombre_horario = serializers.CharField(
+        source='id_parametro_punto_muestreo.id_horario.nombre_horario'
+    )
+    hora = serializers.TimeField(
+        source='id_parametro_punto_muestreo.id_horario.hora', format='%H:%M'
+    )
+    valor = serializers.SerializerMethodField()
+    limite_inferior = serializers.SerializerMethodField()
+    limite_superior = serializers.SerializerMethodField()
+    usuario = serializers.SerializerMethodField()
+    correcciones = CorreccionMonitoreoSerializer(many=True)
+
     class Meta:
         model = Monitoreo
-        fields = '__all__'
+        fields = [
+            'id_monitoreo',
+            'fecha_programada',
+            'fecha_monitoreo',
+            'nombre_horario',
+            'hora',
+            'nombre_etapa',
+            'nombre_punto_muestreo',
+            'nombre_parametro',
+            'unidad',
+            'valor',
+            'limite_inferior',
+            'limite_superior',
+            'fuera_de_rango',
+            'observacion',
+            'usuario',
+            'correcciones',
+        ]
+
+    def get_valor(self, obj):
+        return decimal_a_texto(obj.valor_monitoreo)
+
+    def get_limite_inferior(self, obj):
+        return decimal_a_texto(obj.limite_inferior)
+
+    def get_limite_superior(self, obj):
+        return decimal_a_texto(obj.limite_superior)
+
+    def get_usuario(self, obj):
+        return nombre_de(obj.id_usuario)
+
+
+class MedicionSerializer(serializers.Serializer):
+    id_parametro_punto_muestreo = serializers.IntegerField()
+    valor = serializers.DecimalField(max_digits=14, decimal_places=4)
+    observacion = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default=''
+    )
+
+
+class RegistrarMonitoreoSerializer(serializers.Serializer):
+    fecha = serializers.DateField()
+    registros = MedicionSerializer(many=True, allow_empty=False, max_length=200)
+
+    def validate_fecha(self, value):
+        error = error_fecha(value)
+        if error:
+            raise serializers.ValidationError(error)
+        return value
+
+    def validate_registros(self, value):
+        ids = [r['id_parametro_punto_muestreo'] for r in value]
+        if len(ids) != len(set(ids)):
+            raise serializers.ValidationError('Hay parámetros repetidos en el envío.')
+        return value
+
+
+class CorregirMonitoreoSerializer(serializers.Serializer):
+    valor = serializers.DecimalField(max_digits=14, decimal_places=4)
+    motivo = serializers.CharField(max_length=300)
+
+    def validate_valor(self, value):
+        monitoreo = self.context['monitoreo']
+        if value == monitoreo.valor_monitoreo:
+            raise serializers.ValidationError('El valor es igual al ya registrado.')
+        error = error_valor_imposible(
+            monitoreo.id_parametro_punto_muestreo.id_parametro, value
+        )
+        if error:
+            raise serializers.ValidationError(error)
+        return value
 
 
 class AnormalidadSerializer(serializers.ModelSerializer):

@@ -1,15 +1,19 @@
+import zipfile
 from datetime import time, timedelta
+from io import BytesIO
 from unittest.mock import patch
 
 from django.core import mail
 from django.test import override_settings
 from django.utils import timezone
+from openpyxl import load_workbook
 from rest_framework.test import APITestCase
 
 from apps.project.models import Cliente, Proyecto
 from apps.security.models import Menus, Modulo, Rol, RolMenus, Usuario, UsuarioRol
 
 from .avisos import enviar_correos
+from .excel import _nombre_hoja
 from .models import (
     AccionCorrectiva,
     Anormalidad,
@@ -32,6 +36,7 @@ URL = '/api/monitoreo/monitoreos/'
 URL_ANORMALIDADES = '/api/monitoreo/anormalidades/'
 URL_AVISOS = '/api/monitoreo/notificaciones/'
 URL_TENDENCIAS = '/api/monitoreo/tendencias/'
+URL_EXCEL = URL_TENDENCIAS + 'excel/'
 
 
 class MonitoreoTestCase(APITestCase):
@@ -597,3 +602,71 @@ class TendenciaTests(MonitoreoTestCase):
     def test_solo_con_el_menu_reportes(self):
         self.client.force_authenticate(self.operador)
         self.assertEqual(self.tendencias().status_code, 403)
+
+    def excel(self, **filtros):
+        filtros.setdefault('planta', self.planta.pk)
+        return self.client.get(URL_EXCEL, filtros)
+
+    def test_excel_con_resumen_tabla_y_grafico(self):
+        self.medir(self.manana, '7.25', dias_atras=1)
+        self.medir(self.tarde, '9.1')
+        respuesta = self.excel()
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertIn('attachment', respuesta['Content-Disposition'])
+        archivo = BytesIO(respuesta.content)
+        libro = load_workbook(archivo)
+        self.assertEqual(libro.sheetnames, ['Resumen', 'pH'])
+        resumen = libro['Resumen']
+        self.assertEqual(
+            [c.value for c in resumen[7]][:9],
+            [
+                'Ingreso',
+                'Afluente',
+                'pH',
+                'pH',
+                '6.5 – 8.5',
+                'Técnico-operativo de la planta',
+                2,
+                1,
+                9.1,
+            ],
+        )
+        self.assertEqual(resumen['C7'].hyperlink.location, "'pH'!A1")
+        hoja = libro['pH']
+        filas = [[c.value for c in fila] for fila in hoja.iter_rows(min_row=8)]
+        self.assertEqual(
+            [fila[1:] for fila in filas],
+            [
+                ['Mañana', 7.25, 6.5, 8.5, 'Dentro'],
+                ['Tarde', 9.1, 6.5, 8.5, 'Fuera de límite'],
+            ],
+        )
+        self.assertEqual(hoja['C8'].number_format, '0.00')
+        with zipfile.ZipFile(archivo) as zipeado:
+            grafico = zipeado.read('xl/charts/chart1.xml').decode()
+        # Medición, límite máximo y mínimo; la medición fuera de límite va marcada
+        self.assertEqual(grafico.count('<ser>'), 3)
+        self.assertIn('<dPt><idx val="1" />', grafico)
+
+    def test_excel_de_un_punto(self):
+        self.medir(self.manana, '7')
+        punto = self.manana.id_punto_muestreo_id
+        self.assertEqual(self.excel(punto=punto).status_code, 200)
+        self.assertEqual(self.excel(punto=punto + 999).status_code, 400)
+
+    def test_excel_sin_mediciones_solo_tiene_resumen(self):
+        libro = load_workbook(BytesIO(self.excel().content))
+        self.assertEqual(libro.sheetnames, ['Resumen'])
+        self.assertEqual(libro['Resumen']['I7'].value, 'Sin mediciones')
+
+    def test_excel_valida_igual_que_el_grafico(self):
+        self.assertEqual(self.excel(desde='ayer').status_code, 400)
+        self.client.force_authenticate(self.operador)
+        self.assertEqual(self.excel().status_code, 403)
+
+    def test_nombre_de_hoja_valido_y_sin_repetir(self):
+        usados = {'resumen'}
+        self.assertEqual(_nombre_hoja('DBO/DQO [mg]', usados), 'DBO-DQO -mg-')
+        self.assertEqual(_nombre_hoja('Resumen', usados), 'Resumen (2)')
+        largo = _nombre_hoja('S' * 40, usados)
+        self.assertEqual((len(largo), len(_nombre_hoja('S' * 40, usados))), (31, 31))

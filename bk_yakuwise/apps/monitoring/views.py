@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.db import transaction
 from django.db.models import Count, Prefetch, ProtectedError
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -21,6 +22,7 @@ from apps.security.models import RolMenus, UsuarioRol
 from apps.security.views import CustomPagination
 
 from .avisos import RUTA_ANORMALIDADES
+from .excel import libro_tendencias
 from .models import (
     AccionCorrectiva,
     Anormalidad,
@@ -858,6 +860,38 @@ class TendenciaViewSet(viewsets.ViewSet):
     permission_classes = [IsAuthenticated, AccesoReportes]
 
     def list(self, request):
+        consulta = self._consulta(request)
+        if isinstance(consulta, Response):
+            return consulta
+        return Response(construir_tendencias(*consulta))
+
+    @action(detail=False, methods=['get'])
+    def excel(self, request):
+        """El mismo reporte en .xlsx; ?punto=3 lo limita a un punto de muestreo."""
+        consulta = self._consulta(request)
+        if isinstance(consulta, Response):
+            return consulta
+        datos = construir_tendencias(*consulta)
+        punto = request.query_params.get('punto')
+        if punto:
+            datos['puntos'] = [
+                p for p in datos['puntos'] if str(p['id_punto_muestreo']) == punto
+            ]
+            if not datos['puntos']:
+                return self._error('El punto de muestreo no es de esta planta.')
+        respuesta = HttpResponse(
+            libro_tendencias(datos),
+            content_type=(
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            ),
+        )
+        respuesta['Content-Disposition'] = (
+            f'attachment; filename="tendencias_{datos["desde"]}_{datos["hasta"]}.xlsx"'
+        )
+        return respuesta
+
+    def _consulta(self, request):
+        """(planta, desde, hasta) o la respuesta 400 si algo está mal."""
         parametros = request.query_params
         try:
             id_planta = int(parametros.get('planta', ''))
@@ -871,8 +905,7 @@ class TendenciaViewSet(viewsets.ViewSet):
             return self._error(
                 f'Elija un periodo de hasta {DIAS_TENDENCIA_MAXIMO} días.'
             )
-        planta = get_object_or_404(Planta, pk=id_planta)
-        return Response(construir_tendencias(planta, desde, hasta))
+        return get_object_or_404(Planta, pk=id_planta), desde, hasta
 
     @staticmethod
     def _fecha(texto):

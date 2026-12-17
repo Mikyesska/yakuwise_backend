@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from django.db import transaction
 from django.db.models import Count, Prefetch, ProtectedError
 from django.shortcuts import get_object_or_404
@@ -63,7 +65,9 @@ from .serializers import (
     UnidadMedidaSerializer,
 )
 from .services import (
+    DIAS_TENDENCIA_MAXIMO,
     construir_jornada,
+    construir_tendencias,
     corregir_medicion,
     puede_corregir,
     puede_corregir_todo,
@@ -835,3 +839,51 @@ class NotificacionViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         # select_related no se puede combinar con update
         Notificacion.objects.filter(pk__in=avisos.values('pk')).update(leida=True)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AccesoReportes(AccesoMonitoreo):
+    """Permite el acceso a quien tiene el menú Reportes en alguno de sus roles."""
+
+    message = 'Tu rol no tiene acceso a los reportes de monitoreo.'
+    RUTA = '/api/monitoreo/reportes'
+
+
+class TendenciaViewSet(viewsets.ViewSet):
+    """Gráficos de tendencia: ?planta=1&desde=2026-11-17&hasta=2026-12-16.
+
+    Sin fechas, muestra los últimos 30 días.
+    """
+
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated, AccesoReportes]
+
+    def list(self, request):
+        parametros = request.query_params
+        try:
+            id_planta = int(parametros.get('planta', ''))
+            hasta = self._fecha(parametros.get('hasta')) or timezone.localdate()
+            desde = self._fecha(parametros.get('desde')) or (hasta - timedelta(days=29))
+        except ValueError:
+            return self._error('Indique una planta y fechas válidas.')
+        if desde > hasta:
+            return self._error('La fecha inicial no puede ser posterior a la final.')
+        if (hasta - desde).days + 1 > DIAS_TENDENCIA_MAXIMO:
+            return self._error(
+                f'Elija un periodo de hasta {DIAS_TENDENCIA_MAXIMO} días.'
+            )
+        planta = get_object_or_404(Planta, pk=id_planta)
+        return Response(construir_tendencias(planta, desde, hasta))
+
+    @staticmethod
+    def _fecha(texto):
+        """None si no se envió; ValueError si se envió mal escrita."""
+        if not texto:
+            return None
+        fecha = parse_date(texto)
+        if fecha is None:
+            raise ValueError(texto)
+        return fecha
+
+    @staticmethod
+    def _error(mensaje):
+        return Response({'error': mensaje}, status=status.HTTP_400_BAD_REQUEST)

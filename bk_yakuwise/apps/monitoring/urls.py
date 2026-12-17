@@ -13,6 +13,7 @@ from .views import (
     ParametroViewSet,
     PlantaViewSet,
     PuntoMuestreoViewSet,
+    TendenciaViewSet,
     TipoErrorViewSet,
     TipoParametroViewSet,
     TipoPlantaViewSet,
@@ -36,5 +37,6 @@ router.register(r'parametros-punto-muestreo', ParametroPuntoMuestreoViewSet)
 router.register(r'monitoreos', MonitoreoViewSet)
 router.register(r'anormalidades', AnormalidadViewSet)
 router.register(r'notificaciones', NotificacionViewSet)
+router.register(r'tendencias', TendenciaViewSet, basename='tendencias')
 
 urlpatterns = router.urls

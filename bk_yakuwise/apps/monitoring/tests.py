@@ -31,6 +31,7 @@ from .models import (
 URL = '/api/monitoreo/monitoreos/'
 URL_ANORMALIDADES = '/api/monitoreo/anormalidades/'
 URL_AVISOS = '/api/monitoreo/notificaciones/'
+URL_TENDENCIAS = '/api/monitoreo/tendencias/'
 
 
 class MonitoreoTestCase(APITestCase):
@@ -473,3 +474,126 @@ class AnormalidadTests(MonitoreoTestCase):
             self.client.get(f'{URL_ANORMALIDADES}resumen/').data,
             {'PENDIENTE': 1, 'EN_ATENCION': 0, 'CERRADA': 1},
         )
+
+
+class TendenciaTests(MonitoreoTestCase):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        RolMenus.objects.create(
+            id_rol=cls.roles['SUPERVISOR'],
+            id_menu=Menus.objects.create(
+                nivel=1,
+                orden=3,
+                ruta='/api/monitoreo/reportes',
+                nombre_menu='Reportes',
+                id_modulo=Modulo.objects.get(),
+                estado=True,
+            ),
+        )
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(self.supervisor)
+
+    def medir(self, asignacion, valor, dias_atras=0, **limites):
+        monitoreo = Monitoreo(
+            id_parametro_punto_muestreo=asignacion,
+            valor_monitoreo=valor,
+            fecha_programada=self.hoy - timedelta(days=dias_atras),
+            limite_inferior=limites.get('inferior', '6.50'),
+            limite_superior=limites.get('superior', '8.50'),
+            id_usuario=self.operador,
+        )
+        monitoreo.evaluar_rango()
+        monitoreo.save()
+        return monitoreo
+
+    def tendencias(self, **filtros):
+        filtros.setdefault('planta', self.planta.pk)
+        return self.client.get(URL_TENDENCIAS, filtros)
+
+    def serie(self, respuesta):
+        self.assertEqual(respuesta.status_code, 200, respuesta.data)
+        (punto,) = respuesta.data['puntos']
+        (serie,) = punto['parametros']
+        return serie
+
+    def test_une_los_horarios_en_una_serie_ordenada(self):
+        self.medir(self.tarde, '9.1')
+        self.medir(self.manana, '7.2')
+        self.medir(self.tarde, '7.4', dias_atras=1)
+        serie = self.serie(self.tendencias())
+        self.assertEqual(
+            [(m['fecha'], m['hora'], m['valor']) for m in serie['mediciones']],
+            [
+                ((self.hoy - timedelta(days=1)).isoformat(), '14:00', '7.4'),
+                (self.hoy.isoformat(), '08:00', '7.2'),
+                (self.hoy.isoformat(), '14:00', '9.1'),
+            ],
+        )
+        self.assertEqual(
+            serie['resumen'],
+            {
+                'cantidad': 3,
+                'fuera_de_rango': 1,
+                'minimo': '7.2',
+                'maximo': '9.1',
+                'promedio': '7.9',
+                'ultimo': '9.1',
+                'ultimo_fuera_de_rango': True,
+            },
+        )
+        self.assertEqual(serie['limite']['limite_superior'], '8.5')
+        self.assertEqual(serie['unidad'], 'pH')
+
+    def test_por_defecto_muestra_los_ultimos_30_dias(self):
+        self.medir(self.manana, '7', dias_atras=29)
+        self.medir(self.manana, '7', dias_atras=30)
+        respuesta = self.tendencias()
+        self.assertEqual(len(self.serie(respuesta)['mediciones']), 1)
+        self.assertEqual(
+            respuesta.data['desde'], (self.hoy - timedelta(days=29)).isoformat()
+        )
+
+    def test_filtra_por_fechas(self):
+        self.medir(self.manana, '7', dias_atras=10)
+        self.medir(self.manana, '8', dias_atras=2)
+        dia = (self.hoy - timedelta(days=10)).isoformat()
+        serie = self.serie(self.tendencias(desde=dia, hasta=dia))
+        self.assertEqual([m['valor'] for m in serie['mediciones']], ['7'])
+
+    def test_conserva_el_limite_con_que_se_evaluo_cada_medicion(self):
+        self.medir(self.manana, '8', dias_atras=1, superior='7.50')
+        self.medir(self.manana, '8')
+        primera, segunda = self.serie(self.tendencias())['mediciones']
+        self.assertEqual(
+            (primera['limite_superior'], primera['fuera_de_rango']), ('7.5', True)
+        )
+        self.assertEqual(
+            (segunda['limite_superior'], segunda['fuera_de_rango']), ('8.5', False)
+        )
+
+    def test_parametro_sin_mediciones_aparece_vacio(self):
+        serie = self.serie(self.tendencias())
+        self.assertEqual((serie['mediciones'], serie['resumen']), ([], None))
+
+    def test_rechaza_fechas_invalidas(self):
+        hoy = self.hoy.isoformat()
+        casos = [
+            {'planta': 'x'},
+            {'desde': 'ayer'},
+            {'desde': hoy, 'hasta': (self.hoy - timedelta(days=1)).isoformat()},
+            {'desde': (self.hoy - timedelta(days=366)).isoformat(), 'hasta': hoy},
+        ]
+        for filtros in casos:
+            with self.subTest(filtros=filtros):
+                self.assertEqual(self.tendencias(**filtros).status_code, 400)
+
+    def test_un_anio_completo_esta_permitido(self):
+        desde = (self.hoy - timedelta(days=365)).isoformat()
+        self.assertEqual(self.tendencias(desde=desde).status_code, 200)
+
+    def test_solo_con_el_menu_reportes(self):
+        self.client.force_authenticate(self.operador)
+        self.assertEqual(self.tendencias().status_code, 403)

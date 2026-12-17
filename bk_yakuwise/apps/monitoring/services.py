@@ -414,3 +414,142 @@ def reabrir_anormalidad(anormalidad, motivo, usuario):
         anormalidad.fecha_cierre = None
         anormalidad.save()
     return True
+
+
+# Rango máximo de un gráfico de tendencia: más días no se leen en pantalla
+DIAS_TENDENCIA_MAXIMO = 366
+
+
+def _promedio(valores):
+    """Con los decimales de los datos (al menos uno): 121.26, no 121.2589."""
+    decimales = max(-min(v.normalize().as_tuple().exponent for v in valores), 1)
+    return round(sum(valores) / len(valores), min(decimales, 4)).normalize()
+
+
+def _resumen_serie(mediciones):
+    if not mediciones:
+        return None
+    valores = [m.valor_monitoreo for m in mediciones]
+    ultima = mediciones[-1]
+    return {
+        'cantidad': len(valores),
+        'fuera_de_rango': sum(m.fuera_de_rango for m in mediciones),
+        'minimo': decimal_a_texto(min(valores)),
+        'maximo': decimal_a_texto(max(valores)),
+        'promedio': decimal_a_texto(_promedio(valores)),
+        'ultimo': decimal_a_texto(ultima.valor_monitoreo),
+        'ultimo_fuera_de_rango': ultima.fuera_de_rango,
+    }
+
+
+def _horario(medicion):
+    return medicion.id_parametro_punto_muestreo.id_horario
+
+
+def _medicion_de_serie(medicion):
+    return {
+        'id_monitoreo': medicion.pk,
+        'fecha': medicion.fecha_programada.isoformat(),
+        'hora': _horario(medicion).hora.strftime('%H:%M'),
+        'nombre_horario': _horario(medicion).nombre_horario,
+        'valor': decimal_a_texto(medicion.valor_monitoreo),
+        'limite_inferior': decimal_a_texto(medicion.limite_inferior),
+        'limite_superior': decimal_a_texto(medicion.limite_superior),
+        'fuera_de_rango': medicion.fuera_de_rango,
+    }
+
+
+def construir_tendencias(planta, desde, hasta):
+    """Series de cada parámetro por punto de muestreo entre dos fechas.
+
+    Cada medición conserva los límites con que se evaluó: si el límite cambió en
+    el periodo, el gráfico lo muestra tal como estaba en cada fecha.
+    """
+    mediciones = list(
+        Monitoreo.objects.filter(
+            fecha_programada__range=(desde, hasta),
+            id_parametro_punto_muestreo__id_punto_muestreo__id_etapa__id_planta=planta,
+        )
+        .select_related('id_parametro_punto_muestreo__id_horario')
+        .order_by('fecha_programada', 'id_parametro_punto_muestreo__id_horario__hora')
+    )
+    # Lo medido se muestra aunque luego se haya desactivado su configuración
+    asignaciones = list(
+        ParametroPuntoMuestreo.objects.filter(
+            Q(pk__in=asignaciones_vigentes().values('pk'))
+            | Q(pk__in={m.id_parametro_punto_muestreo_id for m in mediciones}),
+            id_punto_muestreo__id_etapa__id_planta=planta,
+        )
+        .select_related('id_parametro__id_unidad_medida', 'id_punto_muestreo__id_etapa')
+        .order_by(
+            'id_punto_muestreo__id_etapa__orden',
+            'id_punto_muestreo__id_etapa_id',
+            'id_punto_muestreo__orden',
+            'id_punto_muestreo_id',
+            'id_parametro__nombre_parametro',
+        )
+    )
+    limites = limites_de(asignaciones)
+    series_por_asignacion = {}
+    for medicion in mediciones:
+        series_por_asignacion.setdefault(
+            medicion.id_parametro_punto_muestreo_id, []
+        ).append(medicion)
+
+    puntos = {}
+    for asignacion in asignaciones:
+        punto = asignacion.id_punto_muestreo
+        parametro = asignacion.id_parametro
+        grupo = puntos.setdefault(
+            punto.pk,
+            {
+                'id_punto_muestreo': punto.pk,
+                'nombre_punto_muestreo': punto.nombre_punto_muestreo,
+                'nombre_etapa': punto.id_etapa.nombre_etapa,
+                'parametros': {},
+            },
+        )
+        # Un parámetro se mide en varios horarios: todos van en la misma serie
+        serie = grupo['parametros'].setdefault(
+            parametro.pk,
+            {
+                'id_parametro': parametro.pk,
+                'nombre_parametro': parametro.nombre_parametro,
+                'unidad': parametro.id_unidad_medida.abreviatura,
+                'limite': None,
+                'mediciones': [],
+            },
+        )
+        limite = limites.get((parametro.pk, punto.pk))
+        if limite:
+            serie['limite'] = {
+                'limite_inferior': decimal_a_texto(limite.limite_inferior),
+                'limite_superior': decimal_a_texto(limite.limite_superior),
+                'fuente_display': limite.fuente_display,
+            }
+        serie['mediciones'].extend(series_por_asignacion.get(asignacion.pk, []))
+
+    resultado = []
+    for grupo in puntos.values():
+        parametros = []
+        for serie in grupo['parametros'].values():
+            ordenadas = sorted(
+                serie['mediciones'],
+                key=lambda m: (m.fecha_programada, _horario(m).hora),
+            )
+            parametros.append(
+                {
+                    **serie,
+                    'resumen': _resumen_serie(ordenadas),
+                    'mediciones': [_medicion_de_serie(m) for m in ordenadas],
+                }
+            )
+        resultado.append({**grupo, 'parametros': parametros})
+
+    return {
+        'id_planta': planta.pk,
+        'nombre_planta': planta.nombre_planta,
+        'desde': desde.isoformat(),
+        'hasta': hasta.isoformat(),
+        'puntos': resultado,
+    }

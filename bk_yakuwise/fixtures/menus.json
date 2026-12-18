@@ -258,5 +258,31 @@
       "id_depende": null,
       "estado": true
     }
+  },
+  {
+    "model": "security.menus",
+    "pk": 23,
+    "fields": {
+      "nivel": 1,
+      "orden": 11,
+      "ruta": "/api/monitoreo/actividades",
+      "nombre_menu": "Actividades",
+      "id_modulo": 3,
+      "id_depende": null,
+      "estado": true
+    }
+  },
+  {
+    "model": "security.menus",
+    "pk": 24,
+    "fields": {
+      "nivel": 1,
+      "orden": 12,
+      "ruta": "/api/monitoreo/tipos-actividad",
+      "nombre_menu": "Tipos de actividad",
+      "id_modulo": 3,
+      "id_depende": null,
+      "estado": true
+    }
   }
 ]

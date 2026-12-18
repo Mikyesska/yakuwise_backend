@@ -150,5 +150,37 @@
       "id_rol": 3,
       "id_menu": 22
     }
+  },
+  {
+    "model": "security.rolmenus",
+    "pk": 27,
+    "fields": {
+      "id_rol": 1,
+      "id_menu": 23
+    }
+  },
+  {
+    "model": "security.rolmenus",
+    "pk": 28,
+    "fields": {
+      "id_rol": 2,
+      "id_menu": 23
+    }
+  },
+  {
+    "model": "security.rolmenus",
+    "pk": 29,
+    "fields": {
+      "id_rol": 3,
+      "id_menu": 23
+    }
+  },
+  {
+    "model": "security.rolmenus",
+    "pk": 30,
+    "fields": {
+      "id_rol": 1,
+      "id_menu": 24
+    }
   }
 ]

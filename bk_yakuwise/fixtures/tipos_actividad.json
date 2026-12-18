@@ -1,0 +1,56 @@
+[
+  {
+    "model": "monitoring.tipoactividad",
+    "pk": 1,
+    "fields": {
+      "nombre_tipo_actividad": "Limpieza de rejas y cribas",
+      "descripcion": "",
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.tipoactividad",
+    "pk": 2,
+    "fields": {
+      "nombre_tipo_actividad": "Purga de lodos",
+      "descripcion": "",
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.tipoactividad",
+    "pk": 3,
+    "fields": {
+      "nombre_tipo_actividad": "Dosificación de químicos",
+      "descripcion": "",
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.tipoactividad",
+    "pk": 4,
+    "fields": {
+      "nombre_tipo_actividad": "Mantenimiento de equipos",
+      "descripcion": "",
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.tipoactividad",
+    "pk": 5,
+    "fields": {
+      "nombre_tipo_actividad": "Limpieza de instalaciones",
+      "descripcion": "",
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.tipoactividad",
+    "pk": 6,
+    "fields": {
+      "nombre_tipo_actividad": "Inspección general",
+      "descripcion": "",
+      "estado": true
+    }
+  }
+]

@@ -1,14 +1,19 @@
 import re
 from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 
+from .alcance import plantas_visibles
+from .fotos import FOTOS_MAXIMAS_ACTIVIDAD, FotoInvalida, datos_foto, procesar_foto
 from .models import (
     AccionCorrectiva,
+    Actividad,
     Anormalidad,
     CorreccionMonitoreo,
     Etapa,
+    FotoActividad,
     FrecuenciaMonitoreo,
     HorarioMonitoreo,
     LimiteParametro,
@@ -19,12 +24,13 @@ from .models import (
     ParametroPuntoMuestreo,
     Planta,
     PuntoMuestreo,
+    TipoActividad,
     TipoError,
     TipoParametro,
     TipoPlanta,
     UnidadMedida,
 )
-from .services import error_fecha, error_valor_imposible
+from .services import error_fecha, error_valor_imposible, puede_editar_actividad
 from .textos import decimal_a_texto, nombre_de, texto_limite
 
 
@@ -317,6 +323,12 @@ class PlantaSerializer(serializers.ModelSerializer):
     )
     nombre_proyecto = serializers.CharField(
         source='proyecto.nombre_proyecto', read_only=True
+    )
+    fotos_actividades = serializers.BooleanField(
+        source='proyecto.fotos_actividades', read_only=True
+    )
+    fotos_mediciones = serializers.BooleanField(
+        source='proyecto.fotos_mediciones', read_only=True
     )
 
     class Meta:
@@ -651,6 +663,7 @@ class MonitoreoSerializer(serializers.ModelSerializer):
     limite_superior = serializers.SerializerMethodField()
     usuario = serializers.SerializerMethodField()
     correcciones = CorreccionMonitoreoSerializer(many=True)
+    foto = serializers.SerializerMethodField()
 
     class Meta:
         model = Monitoreo
@@ -671,7 +684,11 @@ class MonitoreoSerializer(serializers.ModelSerializer):
             'observacion',
             'usuario',
             'correcciones',
+            'foto',
         ]
+
+    def get_foto(self, obj):
+        return datos_foto(self.context.get('request'), obj.foto, obj.foto_miniatura)
 
     def get_valor(self, obj):
         return decimal_a_texto(obj.valor_monitoreo)
@@ -836,3 +853,169 @@ class NotificacionSerializer(serializers.ModelSerializer):
             f'{decimal_a_texto(monitoreo.valor_monitoreo)} {unidad} ({limite}) en '
             f'{punto.nombre_punto_muestreo}, {punto.id_etapa.id_planta.nombre_planta}'
         )
+
+
+class TipoActividadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TipoActividad
+        fields = '__all__'
+
+    def validate_nombre_tipo_actividad(self, value):
+        """Evita nombres duplicados, sin distinguir mayúsculas ni espacios extra."""
+        nombre = ' '.join(value.split())
+        if not nombre:
+            raise serializers.ValidationError('El nombre es requerido.')
+        duplicados = TipoActividad.objects.filter(nombre_tipo_actividad__iexact=nombre)
+        if self.instance is not None:
+            duplicados = duplicados.exclude(pk=self.instance.pk)
+        if duplicados.exists():
+            raise serializers.ValidationError(
+                'Ya existe un tipo de actividad con este nombre.'
+            )
+        return nombre
+
+
+def preparar_fotos_actividad(proyecto, archivos, actuales=0):
+    """Valida las fotos según el proyecto y las devuelve listas para guardar."""
+    total = actuales + len(archivos)
+    if archivos and not proyecto.fotos_actividades:
+        error = 'Este proyecto no tiene activadas las fotos de actividades.'
+    elif proyecto.fotos_actividades and total == 0:
+        error = 'Adjunte al menos una foto de la actividad.'
+    elif total > FOTOS_MAXIMAS_ACTIVIDAD:
+        error = f'Se permiten hasta {FOTOS_MAXIMAS_ACTIVIDAD} fotos por actividad.'
+    else:
+        error = None
+    if error:
+        raise serializers.ValidationError({'fotos': [error]})
+    procesadas = []
+    for archivo in archivos:
+        try:
+            procesadas.append(procesar_foto(archivo))
+        except FotoInvalida as e:
+            raise serializers.ValidationError({'fotos': [f'{archivo.name}: {e}']})
+    return procesadas
+
+
+def guardar_fotos_actividad(actividad, procesadas):
+    for foto, miniatura in procesadas:
+        FotoActividad.objects.create(
+            id_actividad=actividad, archivo=foto, miniatura=miniatura
+        )
+
+
+class FotoActividadSerializer(serializers.ModelSerializer):
+    url = serializers.SerializerMethodField()
+    miniatura = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FotoActividad
+        fields = ['id_foto_actividad', 'url', 'miniatura']
+
+    def _datos(self, obj):
+        return datos_foto(self.context.get('request'), obj.archivo, obj.miniatura)
+
+    def get_url(self, obj):
+        return self._datos(obj)['url']
+
+    def get_miniatura(self, obj):
+        return self._datos(obj)['miniatura']
+
+
+class ActividadSerializer(serializers.ModelSerializer):
+    """Bitácora de actividades. Las fotos llegan aparte, en el campo "fotos"."""
+
+    nombre_planta = serializers.CharField(
+        source='id_planta.nombre_planta', read_only=True
+    )
+    nombre_tipo_actividad = serializers.CharField(
+        source='id_tipo_actividad.nombre_tipo_actividad', read_only=True
+    )
+    descripcion = serializers.CharField(max_length=1000)
+    usuario = serializers.SerializerMethodField()
+    fotos = FotoActividadSerializer(many=True, read_only=True)
+    fotos_requeridas = serializers.BooleanField(
+        source='id_planta.proyecto.fotos_actividades', read_only=True
+    )
+    puede_editar = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Actividad
+        fields = [
+            'id_actividad',
+            'id_planta',
+            'nombre_planta',
+            'id_tipo_actividad',
+            'nombre_tipo_actividad',
+            'descripcion',
+            'fecha_actividad',
+            'fecha_registro',
+            'usuario',
+            'fotos',
+            'fotos_requeridas',
+            'puede_editar',
+        ]
+        read_only_fields = ['fecha_registro']
+
+    def get_usuario(self, obj):
+        return nombre_de(obj.id_usuario)
+
+    def get_puede_editar(self, obj):
+        request = self.context.get('request')
+        return bool(request) and puede_editar_actividad(
+            obj, request.user, self.context.get('corrige_todo', False)
+        )
+
+    def validate_id_planta(self, planta):
+        if self.instance is not None:
+            if planta != self.instance.id_planta:
+                raise serializers.ValidationError(
+                    'No se puede cambiar la planta de una actividad.'
+                )
+            return planta
+        usuario = self.context['request'].user
+        if (
+            not planta.estado
+            or not plantas_visibles(usuario).filter(pk=planta.pk).exists()
+        ):
+            raise serializers.ValidationError(
+                'Solo puede registrar en las plantas que tiene asignadas.'
+            )
+        return planta
+
+    def validate_id_tipo_actividad(self, tipo):
+        sin_cambio = (
+            self.instance is not None and tipo == self.instance.id_tipo_actividad
+        )
+        if not tipo.estado and not sin_cambio:
+            raise serializers.ValidationError(
+                'Este tipo de actividad está desactivado.'
+            )
+        return tipo
+
+    def validate_descripcion(self, value):
+        descripcion = value.strip()
+        if not descripcion:
+            raise serializers.ValidationError('Describa la actividad realizada.')
+        return descripcion
+
+    def validate_fecha_actividad(self, value):
+        if self.instance is not None and value == self.instance.fecha_actividad:
+            return value
+        error = error_fecha(value)
+        if error:
+            raise serializers.ValidationError(error)
+        return value
+
+    def validate(self, data):
+        if self.instance is None:
+            self._fotos = preparar_fotos_actividad(
+                data['id_planta'].proyecto, self.context.get('fotos', [])
+            )
+        return data
+
+    @transaction.atomic
+    def create(self, validated_data):
+        actividad = super().create(validated_data)
+        guardar_fotos_actividad(actividad, self._fotos)
+        return actividad

@@ -176,6 +176,19 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 
+# Fotos de actividades y mediciones. No se publican con MEDIA_URL: se ven
+# solo con enlaces firmados que vencen (apps/monitoring/fotos.py).
+# En desarrollo van al disco. Para producción en R2 o S3: instalar
+# django-storages[s3] y cambiar STORAGES["default"] por
+# "storages.backends.s3.S3Storage" con su bucket y credenciales en el .env.
+MEDIA_ROOT = env('MEDIA_ROOT', default=str(BASE_DIR / 'media'))
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {
+        'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'
+    },
+}
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 

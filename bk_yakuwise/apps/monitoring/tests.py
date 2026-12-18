@@ -1,12 +1,17 @@
+import shutil
+import tempfile
 import zipfile
 from datetime import time, timedelta
 from io import BytesIO
 from unittest.mock import patch
 
 from django.core import mail
+from django.core.files.storage import default_storage
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.utils import timezone
 from openpyxl import load_workbook
+from PIL import Image
 from rest_framework.test import APITestCase
 
 from apps.project.models import Cliente, Proyecto, UsuarioProyecto
@@ -24,6 +29,7 @@ from .avisos import enviar_correos
 from .excel import _nombre_hoja
 from .models import (
     AccionCorrectiva,
+    Actividad,
     Anormalidad,
     Etapa,
     FrecuenciaMonitoreo,
@@ -35,6 +41,7 @@ from .models import (
     ParametroPuntoMuestreo,
     Planta,
     PuntoMuestreo,
+    TipoActividad,
     TipoParametro,
     TipoPlanta,
     UnidadMedida,
@@ -939,3 +946,232 @@ class AlcanceTests(MonitoreoTestCase):
         for url in (URL_USUARIOS, '/security/roles/', '/security/rol-menus/'):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 401)
+
+
+URL_ACTIVIDADES = '/api/monitoreo/actividades/'
+
+
+def foto_de_prueba(nombre='foto.jpg', lado=(3000, 2000), con_gps=True):
+    """JPEG grande y con metadatos, como los de un celular."""
+    imagen = Image.new('RGB', lado, (40, 120, 200))
+    exif = Image.Exif()
+    if con_gps:
+        exif[0x8825] = {1: 'S', 2: (12.0, 3.0, 0.0)}  # GPSInfo
+    salida = BytesIO()
+    imagen.save(salida, 'JPEG', exif=exif)
+    return SimpleUploadedFile(nombre, salida.getvalue(), content_type='image/jpeg')
+
+
+class ActividadTests(MonitoreoTestCase):
+    """Bitácora de actividades con fotos y foto opcional en las mediciones."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        menu = Menus.objects.create(
+            nivel=1,
+            orden=11,
+            ruta='/api/monitoreo/actividades',
+            nombre_menu='Actividades',
+            id_modulo=Modulo.objects.get(),
+            estado=True,
+        )
+        for rol in ('OPERADOR', 'SUPERVISOR'):
+            RolMenus.objects.create(id_rol=cls.roles[rol], id_menu=menu)
+        cls.tipo = TipoActividad.objects.create(nombre_tipo_actividad='Purga de lodos')
+        cls.proyecto = cls.planta.proyecto
+        cls.proyecto.fotos_actividades = True
+        cls.proyecto.save()
+        cls.otra_planta = Planta.objects.create(
+            nombre_planta='Ajena',
+            abreviatura_planta='AJ',
+            estado=True,
+            proyecto=Proyecto.objects.create(
+                nombre_proyecto='P2',
+                estado=True,
+                id_cliente=cls.proyecto.id_cliente,
+                fotos_actividades=True,
+            ),
+            tipo_planta=cls.planta.tipo_planta,
+        )
+
+    def setUp(self):
+        super().setUp()
+        self.media = tempfile.mkdtemp()
+        ajuste = override_settings(MEDIA_ROOT=self.media)
+        ajuste.enable()
+        self.addCleanup(ajuste.disable)
+        self.addCleanup(shutil.rmtree, self.media, ignore_errors=True)
+
+    def crear(self, fotos=1, planta=None, **datos):
+        return self.client.post(
+            URL_ACTIVIDADES,
+            {
+                'id_planta': (planta or self.planta).pk,
+                'id_tipo_actividad': self.tipo.pk,
+                'descripcion': 'Purga del sedimentador',
+                'fecha_actividad': self.hoy.isoformat(),
+                'fotos': [foto_de_prueba(f'f{i}.jpg') for i in range(fotos)],
+                **datos,
+            },
+            format='multipart',
+        )
+
+    # ---------- Registro y fotos
+    def test_registra_con_fotos_reducidas_y_sin_ubicacion(self):
+        respuesta = self.crear(fotos=2)
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        self.assertEqual(len(respuesta.data['fotos']), 2)
+        actividad = Actividad.objects.get()
+        self.assertEqual(actividad.id_usuario, self.operador)
+        foto = actividad.fotos.first()
+        with default_storage.open(foto.archivo.name) as archivo:
+            imagen = Image.open(archivo)
+            self.assertEqual(max(imagen.size), 1600)
+            self.assertNotIn(0x8825, imagen.getexif())
+        with default_storage.open(foto.miniatura.name) as archivo:
+            self.assertEqual(max(Image.open(archivo).size), 320)
+
+    def test_fotos_obligatorias_y_con_tope(self):
+        self.assertIn('fotos', self.crear(fotos=0).data)
+        self.assertIn('fotos', self.crear(fotos=6).data)
+        self.assertFalse(Actividad.objects.exists())
+
+    def test_proyecto_sin_fotos(self):
+        self.proyecto.fotos_actividades = False
+        self.proyecto.save()
+        self.assertEqual(self.crear(fotos=1).status_code, 400)
+        respuesta = self.crear(fotos=0)
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        self.assertFalse(respuesta.data['fotos_requeridas'])
+
+    def test_rechaza_archivos_que_no_son_imagen(self):
+        respuesta = self.client.post(
+            URL_ACTIVIDADES,
+            {
+                'id_planta': self.planta.pk,
+                'id_tipo_actividad': self.tipo.pk,
+                'descripcion': 'x',
+                'fotos': [SimpleUploadedFile('virus.jpg', b'no soy una foto')],
+            },
+            format='multipart',
+        )
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertIn('no es una imagen', respuesta.data['fotos'][0])
+
+    def test_solo_en_sus_plantas(self):
+        self.assertIn('id_planta', self.crear(planta=self.otra_planta).data)
+        Actividad.objects.create(
+            id_planta=self.otra_planta, id_tipo_actividad=self.tipo, descripcion='x'
+        )
+        self.assertEqual(self.client.get(URL_ACTIVIDADES).data['count'], 0)
+
+    def test_rol_sin_menu(self):
+        self.client.force_authenticate(self.cliente)
+        self.assertEqual(self.client.get(URL_ACTIVIDADES).status_code, 403)
+
+    # ---------- Enlaces firmados
+    def test_enlace_firmado_vence_y_no_se_altera(self):
+        url = self.crear().data['fotos'][0]['url']
+        self.client.force_authenticate(None)
+        respuesta = self.client.get(url)
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(respuesta['Content-Type'], 'image/jpeg')
+        self.assertEqual(self.client.get(url[:-3] + 'xx/').status_code, 404)
+        despues = timezone.now().timestamp() + 5 * 60 * 60
+        with patch('django.core.signing.time.time', return_value=despues):
+            self.assertEqual(self.client.get(url).status_code, 404)
+
+    # ---------- Edición
+    def test_autor_edita_el_mismo_dia_y_supervision_siempre(self):
+        id_actividad = self.crear().data['id_actividad']
+        url = f'{URL_ACTIVIDADES}{id_actividad}/'
+        cambio = {'descripcion': 'Purga completa'}
+        self.assertEqual(self.client.patch(url, cambio, format='json').status_code, 200)
+        self.client.force_authenticate(self.otro_operador)
+        self.assertEqual(self.client.patch(url, cambio, format='json').status_code, 403)
+        self.assertFalse(self.client.get(url).data['puede_editar'])
+
+        Actividad.objects.update(fecha_registro=timezone.now() - timedelta(days=1))
+        self.client.force_authenticate(self.operador)
+        self.assertEqual(self.client.patch(url, cambio, format='json').status_code, 403)
+        self.client.force_authenticate(self.supervisor)
+        self.assertEqual(self.client.patch(url, cambio, format='json').status_code, 200)
+
+    def test_agregar_y_quitar_fotos(self):
+        actividad = self.crear().data
+        url = f"{URL_ACTIVIDADES}{actividad['id_actividad']}/fotos/"
+        unica = actividad['fotos'][0]['id_foto_actividad']
+        self.assertEqual(self.client.delete(f'{url}{unica}/').status_code, 400)
+
+        respuesta = self.client.post(
+            url, {'fotos': [foto_de_prueba()]}, format='multipart'
+        )
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        self.assertEqual(len(respuesta.data['fotos']), 2)
+        archivo = Actividad.objects.get().fotos.get(pk=unica).archivo.name
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.delete(f'{url}{unica}/').status_code, 200)
+        self.assertFalse(default_storage.exists(archivo))
+
+    def test_borrar_actividad_borra_sus_archivos(self):
+        actividad = self.crear(fotos=2).data
+        nombres = [
+            n
+            for f in Actividad.objects.get().fotos.all()
+            for n in (f.archivo.name, f.miniatura.name)
+        ]
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.delete(f"{URL_ACTIVIDADES}{actividad['id_actividad']}/")
+        self.assertFalse(any(default_storage.exists(n) for n in nombres))
+
+    # ---------- Foto de la medición
+    def subir_foto_medicion(self):
+        monitoreo = Monitoreo.objects.get()
+        return self.client.post(
+            f'{URL}{monitoreo.pk}/foto/', {'foto': foto_de_prueba()}, format='multipart'
+        )
+
+    def test_foto_de_medicion_segun_proyecto(self):
+        self.registrar((self.manana, '7.2'))
+        self.assertEqual(self.subir_foto_medicion().status_code, 400)
+        self.assertFalse(self.jornada().data['fotos_mediciones'])
+
+        self.proyecto.fotos_mediciones = True
+        self.proyecto.save()
+        respuesta = self.subir_foto_medicion()
+        self.assertEqual(respuesta.status_code, 200, respuesta.data)
+        fila = self.jornada().data['horarios'][0]['puntos'][0]['parametros'][0]
+        self.assertTrue(fila['registro']['foto']['miniatura'])
+        self.assertTrue(self.client.get(URL).data['results'][0]['foto'])
+
+        self.client.force_authenticate(self.otro_operador)
+        self.assertEqual(self.subir_foto_medicion().status_code, 403)
+        self.client.force_authenticate(self.operador)
+        url = f'{URL}{Monitoreo.objects.get().pk}/foto/'
+        self.assertIsNone(self.client.delete(url).data['foto'])
+
+    # ---------- Interruptores del proyecto
+    def test_solo_el_superadmin_activa_las_fotos(self):
+        admin = Usuario.objects.create_user('adm', 'adm@x.pe', 'clave')
+        UsuarioRol.objects.create(
+            id_usuario=admin,
+            id_rol=Rol.objects.create(nombre_rol='ADMINISTRADOR', estado=True),
+            estado=True,
+        )
+        UsuarioProyecto.objects.create(id_usuario=admin, id_proyecto=self.proyecto)
+        url = f'{URL_PROYECTOS}{self.proyecto.pk}/'
+        self.client.force_authenticate(admin)
+        respuesta = self.client.patch(url, {'fotos_mediciones': True}, format='json')
+        self.assertIn('fotos_mediciones', respuesta.data)
+        self.assertEqual(
+            self.client.patch(
+                url, {'nombre_proyecto': 'P1'}, format='json'
+            ).status_code,
+            200,
+        )
+        self.client.force_authenticate(
+            Usuario.objects.create_superuser('raiz', 'r@x.pe', 'clave')
+        )
+        respuesta = self.client.patch(url, {'fotos_mediciones': True}, format='json')
+        self.assertTrue(respuesta.data['fotos_mediciones'])

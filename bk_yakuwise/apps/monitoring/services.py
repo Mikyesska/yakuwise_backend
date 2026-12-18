@@ -9,6 +9,7 @@ from django.utils import timezone
 from apps.security.models import UsuarioRol
 
 from .avisos import avisar
+from .fotos import datos_foto
 from .models import (
     AccionCorrectiva,
     Anormalidad,
@@ -68,6 +69,14 @@ def puede_corregir(monitoreo, usuario, corrige_todo):
     return corrige_todo or (
         monitoreo.id_usuario_id == usuario.pk
         and timezone.localdate(monitoreo.fecha_monitoreo) == timezone.localdate()
+    )
+
+
+def puede_editar_actividad(actividad, usuario, corrige_todo):
+    """Igual que las mediciones: supervisión siempre; el autor, el mismo día."""
+    return corrige_todo or (
+        actividad.id_usuario_id == usuario.pk
+        and timezone.localdate(actividad.fecha_registro) == timezone.localdate()
     )
 
 
@@ -147,7 +156,9 @@ def _ultima_medicion_antes_de(fecha):
     )
 
 
-def _fila_parametro(asignacion, limite, registro, fecha, usuario, corrige_todo):
+def _fila_parametro(
+    asignacion, limite, registro, fecha, usuario, corrige_todo, request=None
+):
     parametro = asignacion.id_parametro
     frecuencia = asignacion.id_frecuencia
     fila = {
@@ -176,6 +187,7 @@ def _fila_parametro(asignacion, limite, registro, fecha, usuario, corrige_todo):
             'fecha_monitoreo': registro.fecha_monitoreo.isoformat(),
             'corregido': bool(registro.correcciones.all()),
             'puede_corregir': puede_corregir(registro, usuario, corrige_todo),
+            'foto': datos_foto(request, registro.foto, registro.foto_miniatura),
         }
     if limite:
         fila['limite'] = {
@@ -187,7 +199,7 @@ def _fila_parametro(asignacion, limite, registro, fecha, usuario, corrige_todo):
     return fila
 
 
-def construir_jornada(planta, fecha, usuario):
+def construir_jornada(planta, fecha, usuario, request=None):
     """Hoja de registro del día: horarios → puntos → parámetros con su medición."""
     registros = {
         m.id_parametro_punto_muestreo_id: m
@@ -253,6 +265,7 @@ def construir_jornada(planta, fecha, usuario):
                 fecha,
                 usuario,
                 corrige_todo,
+                request,
             )
         )
 
@@ -263,6 +276,7 @@ def construir_jornada(planta, fecha, usuario):
         'hoy': timezone.localdate().isoformat(),
         'se_puede_registrar': error_fecha(fecha) is None,
         'dias_registro_atrasado': DIAS_REGISTRO_ATRASADO,
+        'fotos_mediciones': planta.proyecto.fotos_mediciones,
         'horarios': [
             {**grupo, 'puntos': list(grupo['puntos'].values())}
             for grupo in horarios.values()

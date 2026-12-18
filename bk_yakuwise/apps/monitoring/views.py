@@ -15,6 +15,8 @@ from django_filters.rest_framework import (
 from rest_framework import filters, mixins, status, viewsets
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
@@ -28,8 +30,10 @@ from .alcance import (
 )
 from .avisos import RUTA_ANORMALIDADES
 from .excel import libro_tendencias
+from .fotos import FotoInvalida, borrar_archivos, datos_foto, procesar_foto
 from .models import (
     AccionCorrectiva,
+    Actividad,
     Anormalidad,
     Etapa,
     FrecuenciaMonitoreo,
@@ -42,12 +46,14 @@ from .models import (
     ParametroPuntoMuestreo,
     Planta,
     PuntoMuestreo,
+    TipoActividad,
     TipoError,
     TipoParametro,
     TipoPlanta,
     UnidadMedida,
 )
 from .serializers import (
+    ActividadSerializer,
     AnormalidadSerializer,
     AsignarParametroSerializer,
     CorregirMonitoreoSerializer,
@@ -66,10 +72,13 @@ from .serializers import (
     ReabrirAnormalidadSerializer,
     RegistrarAccionSerializer,
     RegistrarMonitoreoSerializer,
+    TipoActividadSerializer,
     TipoErrorSerializer,
     TipoParametroSerializer,
     TipoPlantaSerializer,
     UnidadMedidaSerializer,
+    guardar_fotos_actividad,
+    preparar_fotos_actividad,
 )
 from .services import (
     DIAS_TENDENCIA_MAXIMO,
@@ -78,6 +87,7 @@ from .services import (
     corregir_medicion,
     puede_corregir,
     puede_corregir_todo,
+    puede_editar_actividad,
     reabrir_anormalidad,
     registrar_accion,
     registrar_mediciones,
@@ -698,7 +708,7 @@ class MonitoreoViewSet(
                 status=status.HTTP_400_BAD_REQUEST,
             )
         planta = get_object_or_404(plantas_visibles(request.user), pk=id_planta)
-        return Response(construir_jornada(planta, fecha, request.user))
+        return Response(construir_jornada(planta, fecha, request.user, request))
 
     @action(detail=False, methods=['post'])
     def registrar(self, request):
@@ -761,6 +771,58 @@ class MonitoreoViewSet(
         serializer.is_valid(raise_exception=True)
         corregir_medicion(monitoreo, **serializer.validated_data, usuario=request.user)
         return Response(self.get_serializer(self.get_object()).data)
+
+    @action(
+        detail=True,
+        methods=['post', 'delete'],
+        parser_classes=[MultiPartParser, FormParser, JSONParser],
+    )
+    def foto(self, request, pk=None):
+        """Adjunta (o reemplaza) la foto de la lectura, o la quita."""
+        monitoreo = self.get_object()
+        if not puede_corregir(
+            monitoreo, request.user, puede_corregir_todo(request.user)
+        ):
+            return Response(
+                {
+                    'error': (
+                        'Solo puede cambiar la foto de sus propias mediciones '
+                        'el mismo día.'
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        anteriores = (monitoreo.foto.name, monitoreo.foto_miniatura.name)
+        if request.method == 'POST':
+            planta = monitoreo.id_parametro_punto_muestreo.id_punto_muestreo.id_etapa
+            if not planta.id_planta.proyecto.fotos_mediciones:
+                return self._error_foto(
+                    'Este proyecto no tiene activadas las fotos de mediciones.'
+                )
+            archivo = request.FILES.get('foto')
+            if archivo is None:
+                return self._error_foto('Adjunte una foto.')
+            try:
+                foto, miniatura = procesar_foto(archivo)
+            except FotoInvalida as error:
+                return self._error_foto(str(error))
+            with transaction.atomic():
+                monitoreo.foto.save(foto.name, foto, save=False)
+                monitoreo.foto_miniatura.save(miniatura.name, miniatura, save=False)
+                monitoreo.save(update_fields=['foto', 'foto_miniatura'])
+                borrar_archivos(*anteriores)
+        else:
+            with transaction.atomic():
+                monitoreo.foto = monitoreo.foto_miniatura = ''
+                monitoreo.save(update_fields=['foto', 'foto_miniatura'])
+                borrar_archivos(*anteriores)
+        return Response(
+            {'foto': datos_foto(request, monitoreo.foto, monitoreo.foto_miniatura)}
+        )
+
+    @staticmethod
+    def _error_foto(mensaje):
+        return Response({'error': mensaje}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class AccesoAnormalidades(AccesoMonitoreo):
@@ -992,3 +1054,146 @@ class TendenciaViewSet(viewsets.ViewSet):
     @staticmethod
     def _error(mensaje):
         return Response({'error': mensaje}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class TipoActividadViewSet(viewsets.ModelViewSet):
+    queryset = TipoActividad.objects.all()
+    serializer_class = TipoActividadSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        filters.SearchFilter,
+        filters.OrderingFilter,
+    ]
+    filterset_fields = ['estado']
+    search_fields = ['nombre_tipo_actividad', 'descripcion']
+    ordering_fields = ['id_tipo_actividad', 'nombre_tipo_actividad', 'estado']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+    pagination_class = CustomPagination
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {
+                    'error': (
+                        'No se puede eliminar: hay actividades registradas con '
+                        'este tipo. Puede desactivarlo.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class AccesoActividades(AccesoMonitoreo):
+    """Permite el acceso a quien tiene el menú Actividades en alguno de sus roles."""
+
+    message = 'Tu rol no tiene acceso a las actividades.'
+    RUTA = '/api/monitoreo/actividades'
+
+
+class ActividadFilter(FilterSet):
+    planta = NumberFilter(field_name='id_planta')
+    tipo = NumberFilter(field_name='id_tipo_actividad')
+    desde = DateFilter(field_name='fecha_actividad', lookup_expr='gte')
+    hasta = DateFilter(field_name='fecha_actividad', lookup_expr='lte')
+
+    class Meta:
+        model = Actividad
+        fields = []
+
+
+class ActividadViewSet(viewsets.ModelViewSet):
+    """Bitácora de actividades con fotos.
+
+    Se crea con multipart: los datos y las fotos en el campo "fotos" (repetido).
+    El autor la corrige el mismo día; supervisión y administración, siempre.
+    """
+
+    queryset = Actividad.objects.select_related(
+        'id_planta__proyecto', 'id_tipo_actividad', 'id_usuario__id_persona'
+    ).prefetch_related('fotos')
+    serializer_class = ActividadSerializer
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter]
+    filterset_class = ActividadFilter
+    search_fields = ['descripcion', 'id_tipo_actividad__nombre_tipo_actividad']
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
+    http_method_names = ['get', 'post', 'patch', 'delete', 'head', 'options']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated, AccesoActividades]
+    pagination_class = CustomPagination
+
+    def get_queryset(self):
+        return (
+            super()
+            .get_queryset()
+            .filter(id_planta__in=plantas_visibles(self.request.user))
+        )
+
+    def get_serializer_context(self):
+        contexto = super().get_serializer_context()
+        if self.request.user.is_authenticated:
+            contexto['corrige_todo'] = puede_corregir_todo(self.request.user)
+        contexto['fotos'] = self.request.FILES.getlist('fotos')
+        return contexto
+
+    def perform_create(self, serializer):
+        serializer.save(id_usuario=self.request.user)
+
+    def perform_update(self, serializer):
+        self._exigir_edicion(serializer.instance)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._exigir_edicion(instance)
+        instance.delete()
+
+    @action(detail=True, methods=['post'], url_path='fotos')
+    def agregar_fotos(self, request, pk=None):
+        actividad = self.get_object()
+        self._exigir_edicion(actividad)
+        archivos = request.FILES.getlist('fotos')
+        if not archivos:
+            return Response(
+                {'fotos': ['Adjunte al menos una foto.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        procesadas = preparar_fotos_actividad(
+            actividad.id_planta.proyecto, archivos, actividad.fotos.count()
+        )
+        with transaction.atomic():
+            guardar_fotos_actividad(actividad, procesadas)
+        return Response(
+            self.get_serializer(self.get_object()).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=['delete'], url_path=r'fotos/(?P<id_foto>\d+)')
+    def quitar_foto(self, request, pk=None, id_foto=None):
+        actividad = self.get_object()
+        self._exigir_edicion(actividad)
+        foto = get_object_or_404(actividad.fotos.all(), pk=id_foto)
+        if (
+            actividad.id_planta.proyecto.fotos_actividades
+            and actividad.fotos.count() <= 1
+        ):
+            return Response(
+                {
+                    'error': (
+                        'La actividad debe conservar al menos una foto. '
+                        'Agregue otra antes de quitar esta.'
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        foto.delete()
+        return Response(self.get_serializer(self.get_object()).data)
+
+    def _exigir_edicion(self, actividad):
+        corrige_todo = puede_corregir_todo(self.request.user)
+        if not puede_editar_actividad(actividad, self.request.user, corrige_todo):
+            raise PermissionDenied(
+                'Solo puede modificar sus propias actividades el mismo día. '
+                'Solicite el cambio a supervisión.'
+            )

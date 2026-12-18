@@ -13,6 +13,9 @@ db.sqlite3
 .env
 settings_local.py
 
+# Fotos subidas (actividades y mediciones)
+media/
+
 # Archivos específicos de sistemas operativos/editores
 .DS_Store # macOS
 Thumbs.db # Windows

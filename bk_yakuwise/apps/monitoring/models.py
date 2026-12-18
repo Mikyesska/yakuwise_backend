@@ -1,15 +1,35 @@
 from decimal import Decimal
+from pathlib import Path
+from uuid import uuid4
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 from apps.project.models import Proyecto
 
+from .fotos import borrar_archivos
+
 
 def todos_los_dias():
     return [1, 2, 3, 4, 5, 6, 7]
+
+
+def _ruta_foto(carpeta, nombre):
+    # Nombre al azar: no revela de qué planta ni de quién es la foto
+    extension = Path(nombre).suffix.lower() or '.jpg'
+    return f'{carpeta}/{timezone.localdate():%Y/%m}/{uuid4().hex}{extension}'
+
+
+def ruta_foto_medicion(instance, filename):
+    return _ruta_foto('mediciones', filename)
+
+
+def ruta_foto_actividad(instance, filename):
+    return _ruta_foto('actividades', filename)
 
 
 # Modelo frecuencia de monitoreo
@@ -158,6 +178,11 @@ class Monitoreo(models.Model):
         max_digits=10, decimal_places=2, null=True, blank=True
     )
     fuera_de_rango = models.BooleanField(default=False)
+    # Foto opcional de la lectura, si el proyecto tiene activadas las fotos
+    foto = models.ImageField(upload_to=ruta_foto_medicion, blank=True, default='')
+    foto_miniatura = models.ImageField(
+        upload_to=ruta_foto_medicion, blank=True, default=''
+    )
     id_usuario = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -575,3 +600,94 @@ class UsuarioPlanta(models.Model):
 
     def __str__(self):
         return f"{self.id_usuario_id} → {self.id_planta}"
+
+
+# Modelo tipo de actividad: catálogo de tareas operativas (limpieza, purga...)
+class TipoActividad(models.Model):
+    id_tipo_actividad = models.AutoField(primary_key=True)
+    nombre_tipo_actividad = models.CharField(max_length=150)
+    descripcion = models.TextField(blank=True)
+    estado = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = 'tipo_actividad'
+        verbose_name = "Tipo de actividad"
+        verbose_name_plural = "Tipos de actividad"
+
+    def __str__(self):
+        return self.nombre_tipo_actividad
+
+
+# Modelo actividad: bitácora de lo que hizo el personal en la planta
+class Actividad(models.Model):
+    id_actividad = models.AutoField(primary_key=True)
+    id_planta = models.ForeignKey(
+        Planta,
+        on_delete=models.CASCADE,
+        related_name='actividades',
+        db_column='id_planta',
+    )
+    id_tipo_actividad = models.ForeignKey(
+        TipoActividad,
+        on_delete=models.PROTECT,
+        related_name='actividades',
+        db_column='id_tipo_actividad',
+    )
+    descripcion = models.TextField()
+    # Día en que se hizo; fecha_registro es cuándo se anotó
+    fecha_actividad = models.DateField(default=timezone.localdate)
+    id_usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='actividades',
+        db_column='id_usuario',
+        null=True,
+    )
+    fecha_registro = models.DateTimeField(auto_now_add=True)
+    fecha_modificacion = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'actividad'
+        verbose_name = "Actividad"
+        verbose_name_plural = "Actividades"
+        ordering = ['-fecha_actividad', '-id_actividad']
+        indexes = [
+            models.Index(fields=['fecha_actividad'], name='ix_actividad_fecha'),
+        ]
+
+    def __str__(self):
+        return f"{self.id_tipo_actividad} ({self.fecha_actividad})"
+
+
+# Modelo foto de actividad: evidencia, reducida y sin datos de ubicación
+class FotoActividad(models.Model):
+    id_foto_actividad = models.AutoField(primary_key=True)
+    id_actividad = models.ForeignKey(
+        Actividad,
+        on_delete=models.CASCADE,
+        related_name='fotos',
+        db_column='id_actividad',
+    )
+    archivo = models.ImageField(upload_to=ruta_foto_actividad)
+    miniatura = models.ImageField(upload_to=ruta_foto_actividad)
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'foto_actividad'
+        verbose_name = "Foto de actividad"
+        verbose_name_plural = "Fotos de actividad"
+        ordering = ['id_foto_actividad']
+
+    def __str__(self):
+        return self.archivo.name
+
+
+# Al borrar el registro (también en cascada) se borran sus archivos
+@receiver(post_delete, sender=FotoActividad)
+def _borrar_foto_actividad(sender, instance, **kwargs):
+    borrar_archivos(instance.archivo.name, instance.miniatura.name)
+
+
+@receiver(post_delete, sender=Monitoreo)
+def _borrar_foto_medicion(sender, instance, **kwargs):
+    borrar_archivos(instance.foto.name, instance.foto_miniatura.name)

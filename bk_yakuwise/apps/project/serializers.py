@@ -60,3 +60,15 @@ class ProyectoSerializer(serializers.ModelSerializer):
     class Meta:
         model = Proyecto
         fields = '__all__'
+
+    def validate(self, data):
+        # Las fotos son un servicio adicional: solo el superadmin las activa
+        request = self.context.get('request')
+        if request and not request.user.is_superuser:
+            for campo in ('fotos_actividades', 'fotos_mediciones'):
+                actual = getattr(self.instance, campo, False)
+                if campo in data and data[campo] != actual:
+                    raise serializers.ValidationError(
+                        {campo: ['Solo el superadministrador puede cambiarlo.']}
+                    )
+        return data

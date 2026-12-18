@@ -73,6 +73,9 @@ class Proyecto(models.Model):
     id_cliente = models.ForeignKey(
         Cliente, on_delete=models.CASCADE, db_column='id_cliente'
     )
+    # Servicio adicional que activa el superadministrador en cada proyecto
+    fotos_actividades = models.BooleanField(default=False)
+    fotos_mediciones = models.BooleanField(default=False)
     fecha_creacion = models.DateTimeField(auto_now_add=True)
     fecha_modificacion = models.DateTimeField(auto_now=True)
 

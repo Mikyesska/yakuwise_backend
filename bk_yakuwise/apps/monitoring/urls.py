@@ -1,6 +1,9 @@
+from django.urls import path
 from rest_framework.routers import DefaultRouter
 
+from .fotos import ver_foto
 from .views import (
+    ActividadViewSet,
     AnormalidadViewSet,
     EtapaViewSet,
     FrecuenciaMonitoreoViewSet,
@@ -14,6 +17,7 @@ from .views import (
     PlantaViewSet,
     PuntoMuestreoViewSet,
     TendenciaViewSet,
+    TipoActividadViewSet,
     TipoErrorViewSet,
     TipoParametroViewSet,
     TipoPlantaViewSet,
@@ -38,5 +42,10 @@ router.register(r'monitoreos', MonitoreoViewSet)
 router.register(r'anormalidades', AnormalidadViewSet)
 router.register(r'notificaciones', NotificacionViewSet)
 router.register(r'tendencias', TendenciaViewSet, basename='tendencias')
+router.register(r'tipos-actividad', TipoActividadViewSet)
+router.register(r'actividades', ActividadViewSet)
 
-urlpatterns = router.urls
+urlpatterns = router.urls + [
+    # Enlace firmado y con vencimiento: se ve sin sesión, por eso no es adivinable
+    path('fotos/<str:token>/', ver_foto, name='foto-firmada'),
+]

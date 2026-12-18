@@ -489,9 +489,28 @@ class UpdatePasswordView(APIView):
 
 
 class ResetPasswordView(APIView):
-    permission_classes = [AllowAny]
+    """Botón Restablecer de la pantalla Usuarios.
+
+    Exige sesión y solo alcanza a los usuarios que quien lo pide puede
+    gestionar: sin esto cualquiera podía cambiar la contraseña de otro (y
+    desbloquear su cuenta) conociendo su id.
+    """
+
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def permission_denied(self, request, message=None, code=None):
+        super().permission_denied(request, message=ERROR_PERMISO_DENEGADO, code=code)
 
     def post(self, request):
+        try:
+            id_usuario = int(request.data.get('id_usuario'))
+        except (TypeError, ValueError):
+            id_usuario = None
+        if not usuarios_gestionables(request.user).filter(pk=id_usuario).exists():
+            return Response(
+                {"error": ERROR_PERMISO_DENEGADO}, status=status.HTTP_403_FORBIDDEN
+            )
         serializer = ResetPasswordSerializer(data=request.data)
         if serializer.is_valid():
             usuario = serializer.save()

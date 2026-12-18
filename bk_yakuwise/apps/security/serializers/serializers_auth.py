@@ -15,6 +15,14 @@ ERROR_USUARIO_NO_EXISTE = "El usuario no existe."
 ERROR_CAMPO_PASSWORD_REQUERIDO = "Se requiere la contraseña."  # noqa: S2068
 ERROR_CAMPO_USUARIO_REQUERIDO = "Se requiere el nombre de usuario."
 MENSAJE_CREDENCIALES_ACCESO = "Tus credenciales de acceso son:"
+ERROR_CUENTA_BLOQUEADA = (
+    "Cuenta bloqueada por 3 intentos fallidos. Use «¿Olvidaste tu contraseña?» "
+    "o comuníquese con el administrador."
+)
+# Al tercer intento fallido la cuenta queda bloqueada hasta restablecer la contraseña
+MAXIMO_INTENTOS_FALLIDOS = 3
+# Si no llegó al bloqueo, el contador vuelve a 0 tras este tiempo sin fallar
+MINUTOS_REINICIO_INTENTOS = 5
 
 
 class LoginSerializer(serializers.Serializer):
@@ -22,20 +30,22 @@ class LoginSerializer(serializers.Serializer):
     password = serializers.CharField()
 
     def _check_if_user_is_blocked(self, user):
-        """Verifica si el usuario está bloqueado."""
-        if user.bloqueado_hasta and user.bloqueado_hasta > timezone.now():
-            raise serializers.ValidationError(
-                {"password": ("Cuenta bloqueada. Comuníquese con el administrador.",)}
-            )
+        """Corta el ingreso si la cuenta está bloqueada.
+
+        bloqueado_hasta guarda el momento del bloqueo: la cuenta sigue
+        bloqueada hasta que se restablezca la contraseña (lo limpia
+        ResetPasswordSerializer), no vence sola.
+        """
+        if user.bloqueado_hasta:
+            raise serializers.ValidationError({"password": (ERROR_CUENTA_BLOQUEADA,)})
 
     def _reset_failed_attempts_if_expired(self, user):
-        """Reinicia el contador de intentos fallidos si pasaron 5 minutos."""
+        """Reinicia el contador si pasaron 5 minutos desde el último fallo."""
         if user.ultimo_intento_fallido:
             tiempo_transcurrido = timezone.now() - user.ultimo_intento_fallido
-            if tiempo_transcurrido > timedelta(minutes=5):
+            if tiempo_transcurrido > timedelta(minutes=MINUTOS_REINICIO_INTENTOS):
                 user.intentos_fallidos = 0
                 user.ultimo_intento_fallido = None
-                user.bloqueado_hasta = None
                 user.save()
 
     def _handle_failed_login(self, user):
@@ -43,12 +53,10 @@ class LoginSerializer(serializers.Serializer):
         user.intentos_fallidos += 1
         user.ultimo_intento_fallido = timezone.now()
 
-        if user.intentos_fallidos >= 3:
-            user.bloqueado_hasta = timezone.now() + timedelta(minutes=5)
+        if user.intentos_fallidos >= MAXIMO_INTENTOS_FALLIDOS:
+            user.bloqueado_hasta = timezone.now()
             user.save()
-            raise serializers.ValidationError(
-                {"password": ("Cuenta bloqueada. Comuníquese con el administrador.",)}
-            )
+            raise serializers.ValidationError({"password": (ERROR_CUENTA_BLOQUEADA,)})
         elif user.intentos_fallidos == 2:
             user.save()
             raise serializers.ValidationError(

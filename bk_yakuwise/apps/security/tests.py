@@ -1,10 +1,12 @@
 import shutil
 import tempfile
+from datetime import timedelta
 from io import BytesIO
 
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from django.utils import timezone
 from PIL import Image
 from rest_framework.test import APITestCase
 
@@ -183,3 +185,115 @@ class FotoPerfilTests(PerfilBase):
         self.assertIn('foto', respuesta.json()['detalles'])
         self.usuario.refresh_from_db()
         self.assertEqual(self.usuario.foto.name, '')
+
+
+class BloqueoLoginTests(APITestCase):
+    """HU5: el tercer fallo bloquea; dos fallos se olvidan a los 5 minutos."""
+
+    URL_LOGIN = '/security/login/'
+
+    @classmethod
+    def setUpTestData(cls):
+        persona = Persona.objects.create(
+            id_tipo_documento=TipoDocumento.objects.create(
+                nombre_tipo_documento='DNI', estado=True
+            ),
+            numero_documento='87654321',
+            nombres='Luis',
+            apellido_paterno='Mamani',
+            apellido_materno='Soto',
+            genero='M',
+            telefono='912345678',
+            correo_personal='luis@correo.pe',
+            estado=True,
+        )
+        cls.usuario = Usuario.objects.create_user('lmamani', 'luis@x.pe', 'clave-buena')
+        cls.usuario.id_persona = persona
+        cls.usuario.estado = True
+        cls.usuario.save()
+
+    def ingresar(self, password):
+        return self.client.post(
+            self.URL_LOGIN, {'nombre_usuario': 'lmamani', 'password': password}, format='json'
+        )
+
+    def test_tercer_fallo_bloquea_hasta_restablecer(self):
+        for _ in range(3):
+            self.assertEqual(self.ingresar('mala').status_code, 400)
+        self.usuario.refresh_from_db()
+        self.assertIsNotNone(self.usuario.bloqueado_hasta)
+
+        # Ni la contraseña correcta ni el paso del tiempo lo desbloquean
+        Usuario.objects.filter(pk=self.usuario.pk).update(
+            ultimo_intento_fallido=timezone.now() - timedelta(hours=2),
+            bloqueado_hasta=timezone.now() - timedelta(hours=2),
+        )
+        respuesta = self.ingresar('clave-buena')
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertIn('bloqueada', str(respuesta.data))
+
+        # Restablecer la contraseña lo desbloquea
+        self.client.force_authenticate(
+            Usuario.objects.create_superuser('root', 'root@x.pe', 'clave-root')
+        )
+        self.client.post(
+            '/security/reset-password/', {'id_usuario': self.usuario.pk}, format='json'
+        )
+        self.usuario.refresh_from_db()
+        self.assertIsNone(self.usuario.bloqueado_hasta)
+        self.assertEqual(self.usuario.intentos_fallidos, 0)
+
+    def test_dos_fallos_se_reinician_tras_cinco_minutos(self):
+        self.ingresar('mala')
+        self.ingresar('mala')
+        Usuario.objects.filter(pk=self.usuario.pk).update(
+            ultimo_intento_fallido=timezone.now() - timedelta(minutes=6)
+        )
+        # Tras 5 minutos el contador vuelve a 0: este fallo es el primero, no bloquea
+        respuesta = self.ingresar('mala')
+        self.assertIn('dos intentos', str(respuesta.data))
+        self.usuario.refresh_from_db()
+        self.assertEqual(self.usuario.intentos_fallidos, 1)
+        self.assertIsNone(self.usuario.bloqueado_hasta)
+
+    def test_dos_fallos_seguidos_de_otro_antes_de_cinco_minutos_bloquean(self):
+        self.ingresar('mala')
+        self.ingresar('mala')
+        Usuario.objects.filter(pk=self.usuario.pk).update(
+            ultimo_intento_fallido=timezone.now() - timedelta(minutes=4)
+        )
+        self.ingresar('mala')
+        self.usuario.refresh_from_db()
+        self.assertIsNotNone(self.usuario.bloqueado_hasta)
+
+
+class RestablecerPasswordTests(PerfilBase):
+    """El botón Restablecer exige sesión y alcance sobre el usuario."""
+
+    URL = '/security/reset-password/'
+
+    def setUp(self):
+        self.otro = Usuario.objects.create_user('otro', 'otro@x.pe', 'clave-otro')
+
+    def restablecer(self, usuario):
+        return self.client.post(self.URL, {'id_usuario': usuario.pk}, format='json')
+
+    def test_sin_sesion_no_restablece(self):
+        respuesta = self.restablecer(self.otro)
+        self.assertIn(respuesta.status_code, (401, 403))
+        self.otro.refresh_from_db()
+        self.assertTrue(self.otro.check_password('clave-otro'))
+
+    def test_operador_no_restablece_a_otro(self):
+        self.client.force_authenticate(self.usuario)
+        self.assertEqual(self.restablecer(self.otro).status_code, 403)
+        self.otro.refresh_from_db()
+        self.assertTrue(self.otro.check_password('clave-otro'))
+
+    def test_superadmin_restablece(self):
+        self.client.force_authenticate(
+            Usuario.objects.create_superuser('root', 'root@x.pe', 'clave-root')
+        )
+        self.assertEqual(self.restablecer(self.usuario).status_code, 200)
+        self.usuario.refresh_from_db()
+        self.assertFalse(self.usuario.check_password('clave'))

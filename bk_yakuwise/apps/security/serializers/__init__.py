@@ -15,6 +15,7 @@ from .serializers_modulo_menu_rol import (
     RolMenusSerializer,
     RolSerializer,
 )
+from .serializers_perfil import PerfilSerializer
 from .serializers_persona import (
     PersonaSerializer,
     TipoDocumentoSerializer,
@@ -35,6 +36,7 @@ __all__ = [
     'MenusEstadoSerializer',
     # Usuario serializers
     'UsuarioSerializer',
+    'PerfilSerializer',
     # Auth serializers
     'LoginSerializer',
     'ResetPasswordSerializer',

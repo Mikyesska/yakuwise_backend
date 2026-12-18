@@ -7,6 +7,8 @@ from .views import (
     MenusViewSet,
     MeView,
     ModuloViewSet,
+    PerfilFotoView,
+    PerfilView,
     ResetPasswordCorreoView,
     ResetPasswordView,
     RolMenusViewSet,
@@ -28,6 +30,8 @@ urlpatterns = router.urls + [
     path('login/', LoginView.as_view(), name='login'),
     path('logout/', LogoutView.as_view(), name='logout'),
     path('me/', MeView.as_view(), name='me'),
+    path('perfil/', PerfilView.as_view(), name='perfil'),
+    path('perfil/foto/', PerfilFotoView.as_view(), name='perfil-foto'),
     path('reset-password/', ResetPasswordView.as_view(), name='reset-password'),
     path(
         'reset-password-correo/',

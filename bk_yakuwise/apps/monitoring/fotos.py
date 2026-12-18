@@ -1,4 +1,4 @@
-"""Fotos de actividades y mediciones.
+"""Fotos de actividades, mediciones y perfiles de usuario.
 
 Cada foto se guarda reducida (lado mayor de 1600 px) y con una miniatura para
 las listas. Al volver a guardarla como JPEG se pierden los metadatos de la
@@ -23,6 +23,7 @@ FOTOS_MAXIMAS_ACTIVIDAD = 5
 PESO_MAXIMO_MB = 10
 LADO_FOTO = 1600
 LADO_MINIATURA = 320
+LADO_PERFIL = 400
 CALIDAD_JPEG = 82
 # Evita imágenes gigantes que agotan la memoria al abrirlas
 PIXELES_MAXIMOS = 50_000_000
@@ -37,6 +38,18 @@ class FotoInvalida(ValueError):
 
 def procesar_foto(archivo):
     """Devuelve (foto, miniatura) como JPEG listos para guardar."""
+    imagen = _abrir(archivo)
+    return _jpeg(imagen, LADO_FOTO), _jpeg(imagen, LADO_MINIATURA)
+
+
+def procesar_foto_perfil(archivo):
+    """Foto de perfil: recortada al centro en un cuadrado, como JPEG."""
+    imagen = ImageOps.fit(_abrir(archivo), (LADO_PERFIL, LADO_PERFIL))
+    return _jpeg(imagen, LADO_PERFIL)
+
+
+def _abrir(archivo):
+    """Valida la imagen y la devuelve derecha y en RGB."""
     if archivo.size > PESO_MAXIMO_MB * 1024 * 1024:
         raise FotoInvalida(f'Cada foto puede pesar hasta {PESO_MAXIMO_MB} MB.')
     try:
@@ -45,10 +58,9 @@ def procesar_foto(archivo):
                 raise FotoInvalida('Solo se aceptan fotos JPG, PNG o WEBP.')
             if original.width * original.height > PIXELES_MAXIMOS:
                 raise FotoInvalida('La foto tiene una resolución demasiado grande.')
-            imagen = _a_rgb(ImageOps.exif_transpose(original))
+            return _a_rgb(ImageOps.exif_transpose(original))
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         raise FotoInvalida('El archivo no es una imagen válida.') from None
-    return _jpeg(imagen, LADO_FOTO), _jpeg(imagen, LADO_MINIATURA)
 
 
 def _a_rgb(imagen):

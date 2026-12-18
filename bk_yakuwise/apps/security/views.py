@@ -1,4 +1,5 @@
 from django.contrib.auth import login, logout
+from django.db import transaction
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from django_filters.rest_framework import DjangoFilterBackend
@@ -8,11 +9,13 @@ from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.monitoring.alcance import usuarios_gestionables
+from apps.monitoring.fotos import FotoInvalida, borrar_archivos, procesar_foto_perfil
 
 from .models import Menus, Modulo, Rol, RolMenus, TipoDocumento, Usuario, UsuarioRol
 from .serializers import (
@@ -21,6 +24,7 @@ from .serializers import (
     MenusSerializer,
     ModuloEstadoSerializer,
     ModuloSerializer,
+    PerfilSerializer,
     ResetPasswordCorreoSerializer,
     ResetPasswordSerializer,
     RolMenusSerializer,
@@ -184,6 +188,7 @@ class LoginView(APIView):
                         "pass_actualizado": user.pass_actualizado,
                         "token": token.key,
                         "es_superusuario": user.is_superuser,
+                        "foto": user.get_foto_url(request),
                         "roles": roles,
                         "modulos": modulos_con_menus,
                     },
@@ -364,6 +369,7 @@ class MeView(APIView):
                         "pass_actualizado": user.pass_actualizado,
                         "token": token.key,
                         "es_superusuario": user.is_superuser,
+                        "foto": user.get_foto_url(request),
                         "roles": roles,
                         "modulos": modulos_con_menus,
                     },
@@ -378,6 +384,79 @@ class MeView(APIView):
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+
+@method_decorator(csrf_exempt, name='dispatch')
+class PerfilView(APIView):
+    """Perfil de quien inició sesión: lo consulta y edita sus datos de contacto."""
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        perfil = PerfilSerializer(request.user, context={'request': request})
+        return Response({"data": perfil.data})
+
+    def patch(self, request):
+        serializer = PerfilSerializer(
+            request.user,
+            data=request.data,
+            partial=True,
+            context={'request': request},
+        )
+        if not serializer.is_valid():
+            return Response(
+                {"error": ERROR_DATOS_INVALIDOS, "detalles": serializer.errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        serializer.save()
+        return Response(
+            {"message": "Perfil actualizado correctamente", "data": serializer.data}
+        )
+
+
+@method_decorator(csrf_exempt, name='dispatch')
+class PerfilFotoView(APIView):
+    """Sube (o reemplaza) la foto de perfil de quien inició sesión, o la quita."""
+
+    authentication_classes = [TokenAuthentication]
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def _respuesta(self, request, mensaje):
+        perfil = PerfilSerializer(request.user, context={'request': request})
+        return Response({"message": mensaje, "data": perfil.data})
+
+    def post(self, request):
+        archivo = request.FILES.get('foto')
+        if archivo is None:
+            return self._error('Adjunte una foto.')
+        try:
+            foto = procesar_foto_perfil(archivo)
+        except FotoInvalida as error:
+            return self._error(str(error))
+        usuario = request.user
+        anterior = usuario.foto.name
+        with transaction.atomic():
+            usuario.foto.save(foto.name, foto, save=False)
+            usuario.save(update_fields=['foto', 'fecha_modificacion'])
+            borrar_archivos(anterior)
+        return self._respuesta(request, "Foto de perfil actualizada")
+
+    def delete(self, request):
+        usuario = request.user
+        anterior = usuario.foto.name
+        with transaction.atomic():
+            usuario.foto = ''
+            usuario.save(update_fields=['foto', 'fecha_modificacion'])
+            borrar_archivos(anterior)
+        return self._respuesta(request, "Foto de perfil eliminada")
+
+    def _error(self, mensaje):
+        return Response(
+            {"error": mensaje, "detalles": {"foto": [mensaje]}},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
 
 @method_decorator(csrf_exempt, name='dispatch')

@@ -1,5 +1,16 @@
+from uuid import uuid4
+
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager
 from django.db import models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
+
+from apps.monitoring.fotos import borrar_archivos, url_foto
+
+
+def ruta_foto_perfil(instance, filename):
+    # Nombre al azar: no revela de quién es la foto
+    return f'perfiles/{uuid4().hex}.jpg'
 
 
 class UsuarioManager(BaseUserManager):
@@ -128,6 +139,7 @@ class Usuario(AbstractBaseUser):
     intentos_fallidos = models.IntegerField(default=0)
     ultimo_intento_fallido = models.DateTimeField(null=True, blank=True)
     bloqueado_hasta = models.DateTimeField(null=True, blank=True)
+    foto = models.ImageField(upload_to=ruta_foto_perfil, blank=True, default='')
 
     objects = UsuarioManager()
 
@@ -142,6 +154,9 @@ class Usuario(AbstractBaseUser):
 
     def __str__(self):
         return self.nombre_usuario
+
+    def get_foto_url(self, request):
+        return url_foto(request, self.foto.name)
 
     def get_full_name(self):
         """Retorna el nombre completo de la persona asociada."""
@@ -268,3 +283,8 @@ class RolMenus(models.Model):
 
     def __str__(self):
         return self.id_rol_menus
+
+
+@receiver(post_delete, sender=Usuario)
+def borrar_foto_usuario(sender, instance, **kwargs):
+    borrar_archivos(instance.foto.name)

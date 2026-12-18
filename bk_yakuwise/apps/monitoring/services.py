@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Count, Max, OuterRef, Q, Subquery
 from django.utils import timezone
 
 from apps.security.models import UsuarioRol
@@ -566,4 +566,135 @@ def construir_tendencias(planta, desde, hasta):
         'desde': desde.isoformat(),
         'hasta': hasta.isoformat(),
         'puntos': resultado,
+    }
+
+
+# Parámetros con más mediciones fuera de límite que se listan por proyecto
+PARAMETROS_CRITICOS = 5
+
+
+def _porcentaje_cumplimiento(evaluadas, fuera):
+    """% de mediciones con límite que quedaron dentro; None si no hay ninguna."""
+    if not evaluadas:
+        return None
+    return round((evaluadas - fuera) * 100 / evaluadas, 1)
+
+
+def _indicadores(conteo):
+    evaluadas = conteo.get('evaluadas', 0)
+    fuera = conteo.get('fuera', 0)
+    return {
+        'mediciones': conteo.get('mediciones', 0),
+        'evaluadas': evaluadas,
+        'fuera_de_limite': fuera,
+        'cumplimiento': _porcentaje_cumplimiento(evaluadas, fuera),
+        'anormalidades_abiertas': conteo.get('abiertas', 0),
+    }
+
+
+def _sumar(destino, origen):
+    for clave in ('mediciones', 'evaluadas', 'fuera', 'abiertas'):
+        destino[clave] = destino.get(clave, 0) + origen.get(clave, 0)
+
+
+def construir_cumplimiento(plantas, desde, hasta):
+    """Cumplimiento de límites permisibles por proyecto y planta en un periodo.
+
+    Una medición cuenta como evaluada si tenía límite al registrarse; cumple si
+    quedó dentro. Las anormalidades abiertas son las de hoy, sin importar la
+    fecha en que se generaron, porque es lo que queda por atender.
+    """
+    plantas = list(
+        plantas.filter(estado=True)
+        .select_related('tipo_planta', 'proyecto__id_cliente')
+        .order_by('proyecto__nombre_proyecto', 'nombre_planta')
+    )
+    ruta_planta = 'id_parametro_punto_muestreo__id_punto_muestreo__id_etapa__id_planta'
+    con_limite = Q(limite_inferior__isnull=False) | Q(limite_superior__isnull=False)
+    mediciones = Monitoreo.objects.filter(
+        fecha_programada__range=(desde, hasta), **{f'{ruta_planta}__in': plantas}
+    )
+
+    conteos = {}
+    for fila in mediciones.values(ruta_planta).annotate(
+        mediciones=Count('pk'),
+        evaluadas=Count('pk', filter=con_limite),
+        fuera=Count('pk', filter=Q(fuera_de_rango=True)),
+        ultima=Max('fecha_programada'),
+    ):
+        conteos[fila[ruta_planta]] = fila
+    for fila in (
+        Anormalidad.objects.exclude(estado=Anormalidad.Estado.CERRADA)
+        .filter(**{f'id_monitoreo__{ruta_planta}__in': plantas})
+        .values(f'id_monitoreo__{ruta_planta}')
+        .annotate(abiertas=Count('pk'))
+    ):
+        conteos.setdefault(fila[f'id_monitoreo__{ruta_planta}'], {})['abiertas'] = fila[
+            'abiertas'
+        ]
+
+    criticos = {}
+    for fila in (
+        mediciones.filter(fuera_de_rango=True)
+        .values(
+            'id_parametro_punto_muestreo__id_parametro',
+            'id_parametro_punto_muestreo__id_parametro__nombre_parametro',
+            f'{ruta_planta}__proyecto',
+        )
+        .annotate(fuera=Count('pk'))
+        .order_by('-fuera', 'id_parametro_punto_muestreo__id_parametro__nombre_parametro')
+    ):
+        lista = criticos.setdefault(fila[f'{ruta_planta}__proyecto'], [])
+        if len(lista) < PARAMETROS_CRITICOS:
+            lista.append(
+                {
+                    'id_parametro': fila['id_parametro_punto_muestreo__id_parametro'],
+                    'nombre_parametro': fila[
+                        'id_parametro_punto_muestreo__id_parametro__nombre_parametro'
+                    ],
+                    'fuera_de_limite': fila['fuera'],
+                }
+            )
+
+    proyectos = {}
+    total = {}
+    for planta in plantas:
+        conteo = conteos.get(planta.pk, {})
+        proyecto = planta.proyecto
+        grupo = proyectos.setdefault(
+            proyecto.pk,
+            {
+                'id_proyecto': proyecto.pk,
+                'nombre_proyecto': proyecto.nombre_proyecto,
+                'nombre_cliente': proyecto.id_cliente.nombre_cliente,
+                'conteo': {},
+                'plantas': [],
+                'parametros_criticos': criticos.get(proyecto.pk, []),
+            },
+        )
+        _sumar(grupo['conteo'], conteo)
+        _sumar(total, conteo)
+        ultima = conteo.get('ultima')
+        grupo['plantas'].append(
+            {
+                'id_planta': planta.pk,
+                'nombre_planta': planta.nombre_planta,
+                'nombre_tipo_planta': planta.tipo_planta.nombre_tipo_planta,
+                'ultima_medicion': ultima.isoformat() if ultima else None,
+                **_indicadores(conteo),
+            }
+        )
+
+    return {
+        'desde': desde.isoformat(),
+        'hasta': hasta.isoformat(),
+        'resumen': {
+            'proyectos': len(proyectos),
+            'plantas': len(plantas),
+            **_indicadores(total),
+        },
+        'proyectos': [
+            {**{k: v for k, v in g.items() if k != 'conteo'}, **_indicadores(g['conteo'])}
+            for g in proyectos.values()
+        ],
     }

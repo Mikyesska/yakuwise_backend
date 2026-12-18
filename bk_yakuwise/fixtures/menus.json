@@ -284,5 +284,18 @@
       "id_depende": null,
       "estado": true
     }
+  },
+  {
+    "model": "security.menus",
+    "pk": 25,
+    "fields": {
+      "nivel": 1,
+      "orden": 4,
+      "ruta": "/api/monitoreo/cumplimiento",
+      "nombre_menu": "Cumplimiento",
+      "id_modulo": 4,
+      "id_depende": null,
+      "estado": true
+    }
   }
 ]

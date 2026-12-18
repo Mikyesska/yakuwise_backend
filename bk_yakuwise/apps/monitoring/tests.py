@@ -27,6 +27,7 @@ from apps.security.models import (
 
 from .avisos import enviar_correos
 from .excel import _nombre_hoja
+from .services import sincronizar_anormalidad
 from .models import (
     AccionCorrectiva,
     Actividad,
@@ -700,6 +701,124 @@ URL_PROYECTOS = '/api/proyectos/'
 URL_USUARIOS = '/security/usuarios/'
 
 
+class CumplimientoTests(MonitoreoTestCase):
+    """Vista consolidada de Reportes (HU13): mismo acceso que las tendencias."""
+
+    URL = '/api/monitoreo/cumplimiento/'
+    medir = TendenciaTests.medir
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        RolMenus.objects.create(
+            id_rol=cls.roles['SUPERVISOR'],
+            id_menu=Menus.objects.create(
+                nivel=1,
+                orden=3,
+                ruta='/api/monitoreo/reportes',
+                nombre_menu='Reportes',
+                id_modulo=Modulo.objects.get(),
+                estado=True,
+            ),
+        )
+
+    def setUp(self):
+        super().setUp()
+        # El supervisor ve Reportes, pero el cumplimiento es de Gerencia
+        gerencia = Rol.objects.create(nombre_rol='GERENCIA', estado=True)
+        RolMenus.objects.create(
+            id_rol=gerencia,
+            id_menu=Menus.objects.create(
+                nivel=1,
+                orden=4,
+                ruta='/api/monitoreo/cumplimiento',
+                nombre_menu='Cumplimiento',
+                id_modulo=Modulo.objects.get(),
+                estado=True,
+            ),
+        )
+        self.gerente = Usuario.objects.create_user('gerente', 'g@x.pe', 'clave')
+        UsuarioRol.objects.create(id_usuario=self.gerente, id_rol=gerencia, estado=True)
+        UsuarioPlanta.objects.create(id_usuario=self.gerente, id_planta=self.planta)
+        self.client.force_authenticate(self.gerente)
+
+    def cumplimiento(self, **filtros):
+        respuesta = self.client.get(self.URL, filtros)
+        return respuesta
+
+    def test_consolida_por_proyecto_y_planta(self):
+        self.medir(self.manana, '7.0', dias_atras=1)
+        self.medir(self.tarde, '7.2', dias_atras=1)
+        fuera = self.medir(self.manana, '9.3')
+        sincronizar_anormalidad(fuera)
+        # Sin límite al registrarse: se cuenta, pero no se evalúa
+        self.medir(self.tarde, '7.1', inferior=None, superior=None)
+
+        respuesta = self.cumplimiento()
+        self.assertEqual(respuesta.status_code, 200, respuesta.data)
+        self.assertEqual(
+            respuesta.data['resumen'],
+            {
+                'proyectos': 1,
+                'plantas': 1,
+                'mediciones': 4,
+                'evaluadas': 3,
+                'fuera_de_limite': 1,
+                'cumplimiento': 66.7,
+                'anormalidades_abiertas': 1,
+            },
+        )
+        (proyecto,) = respuesta.data['proyectos']
+        self.assertEqual(proyecto['nombre_cliente'], 'C')
+        self.assertEqual(proyecto['cumplimiento'], 66.7)
+        self.assertEqual(
+            proyecto['parametros_criticos'],
+            [{'id_parametro': self.manana.id_parametro_id, 'nombre_parametro': 'pH',
+              'fuera_de_limite': 1}],
+        )
+        (planta,) = proyecto['plantas']
+        self.assertEqual(planta['ultima_medicion'], self.hoy.isoformat())
+        self.assertEqual(planta['nombre_tipo_planta'], 'Doméstica')
+
+    def test_sin_mediciones_no_hay_porcentaje(self):
+        datos = self.cumplimiento().data
+        self.assertIsNone(datos['resumen']['cumplimiento'])
+        (proyecto,) = datos['proyectos']
+        self.assertEqual(proyecto['plantas'][0]['ultima_medicion'], None)
+
+    def test_respeta_el_periodo_pero_cuenta_las_anormalidades_abiertas_de_hoy(self):
+        antigua = self.medir(self.manana, '9.3', dias_atras=40)
+        sincronizar_anormalidad(antigua)
+        resumen = self.cumplimiento().data['resumen']
+        self.assertEqual((resumen['mediciones'], resumen['anormalidades_abiertas']), (0, 1))
+
+    def test_solo_las_plantas_que_ve_el_usuario(self):
+        ajena = Planta.objects.create(
+            nombre_planta='Ajena',
+            abreviatura_planta='A',
+            estado=True,
+            proyecto=Proyecto.objects.create(
+                nombre_proyecto='Otro', estado=True, id_cliente=Cliente.objects.get()
+            ),
+            tipo_planta=TipoPlanta.objects.get(),
+        )
+        datos = self.cumplimiento().data
+        self.assertEqual(
+            [p['nombre_proyecto'] for p in datos['proyectos']], ['P']
+        )
+        self.assertNotIn(ajena.pk, [
+            pl['id_planta'] for p in datos['proyectos'] for pl in p['plantas']
+        ])
+
+    def test_valida_fechas_y_acceso(self):
+        self.assertEqual(self.cumplimiento(desde='ayer').status_code, 400)
+        desde = (self.hoy - timedelta(days=366)).isoformat()
+        self.assertEqual(self.cumplimiento(desde=desde).status_code, 400)
+        for usuario in (self.operador, self.supervisor):
+            self.client.force_authenticate(usuario)
+            self.assertEqual(self.cumplimiento().status_code, 403)
+
+
 class AlcanceTests(MonitoreoTestCase):
     """Cada usuario ve y gestiona solo sus proyectos y plantas."""
 
@@ -940,6 +1059,96 @@ class AlcanceTests(MonitoreoTestCase):
             [p['id_proyecto'] for p in respuesta.data['data']['proyectos']],
             [self.otro_proyecto.pk],
         )
+
+    def rol_gerencia(self):
+        rol = Rol.objects.create(nombre_rol='GERENCIA', estado=True)
+        RolMenus.objects.create(
+            id_rol=rol, id_menu=Menus.objects.get(ruta='/api/monitoreo/reportes')
+        )
+        RolMenus.objects.create(
+            id_rol=rol,
+            id_menu=Menus.objects.create(
+                nivel=1,
+                orden=4,
+                ruta='/api/monitoreo/cumplimiento',
+                nombre_menu='Cumplimiento',
+                id_modulo=Modulo.objects.get(),
+                estado=True,
+            ),
+        )
+        self.roles = {**self.roles, 'GERENCIA': rol}
+        return rol
+
+    def test_gerencia_ve_sus_proyectos_sin_administrarlos(self):
+        gerente = Usuario.objects.create_user('gerente', 'g@x.pe', 'clave')
+        UsuarioRol.objects.create(id_usuario=gerente, id_rol=self.rol_gerencia(), estado=True)
+        UsuarioProyecto.objects.create(id_usuario=gerente, id_proyecto=self.proyecto)
+        # Una planta nueva del proyecto se ve sin asignarla
+        nueva = Planta.objects.create(
+            nombre_planta='PTAR Sur',
+            abreviatura_planta='PS',
+            estado=True,
+            proyecto=self.proyecto,
+            tipo_planta=self.planta.tipo_planta,
+        )
+        self.client.force_authenticate(gerente)
+
+        self.assertEqual(self.ids(URL_PLANTAS, 'id_planta'), {self.planta.pk, nueva.pk})
+        self.assertEqual(self.ids(URL_PROYECTOS, 'id_proyecto'), {self.proyecto.pk})
+        datos = self.client.get('/api/monitoreo/cumplimiento/').data
+        self.assertEqual([p['id_proyecto'] for p in datos['proyectos']], [self.proyecto.pk])
+        # Solo consulta: no cambia plantas ni proyectos ni gestiona usuarios
+        self.assertIn(
+            self.client.patch(
+                f'{URL_PLANTAS}{self.planta.pk}/', {'nombre_planta': 'X'}, format='json'
+            ).status_code,
+            (403, 404),
+        )
+        self.assertIn(
+            self.client.patch(
+                f'{URL_PROYECTOS}{self.proyecto.pk}/',
+                {'nombre_proyecto': 'X'},
+                format='json',
+            ).status_code,
+            (403, 404),
+        )
+        self.assertEqual(self.client.get(URL_USUARIOS).data['count'], 0)
+
+    def test_administrador_crea_gerencia_con_sus_proyectos(self):
+        self.rol_gerencia()
+        self.client.force_authenticate(self.admin)
+        # Proyectos ajenos, sin proyectos o el rol Administrador: no
+        casos = [
+            ('GERENCIA', {'id_proyectos': [self.otro_proyecto.pk]}, 'id_proyectos'),
+            ('GERENCIA', {}, 'id_proyectos'),
+            ('ADMINISTRADOR', {'id_plantas': [self.planta.pk]}, 'id_roles'),
+        ]
+        for rol, acceso, campo in casos:
+            with self.subTest(rol=rol, acceso=acceso):
+                respuesta = self.nuevo_usuario(rol, **acceso)
+                self.assertEqual(respuesta.status_code, 400)
+                self.assertIn(campo, respuesta.data['detalles'])
+
+        respuesta = self.nuevo_usuario('GERENCIA', id_proyectos=[self.proyecto.pk])
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        gerente = respuesta.data['data']['id_usuario']
+        self.assertEqual(
+            [p['id_proyecto'] for p in respuesta.data['data']['proyectos']],
+            [self.proyecto.pk],
+        )
+        # Lo sigue viendo y gestionando en Usuarios; el otro administrador, no
+        self.assertIn(gerente, self.ids(URL_USUARIOS, 'id_usuario'))
+        self.client.force_authenticate(self.otro_admin)
+        self.assertNotIn(gerente, self.ids(URL_USUARIOS, 'id_usuario'))
+
+    def test_superadmin_da_gerencia_con_cualquier_proyecto(self):
+        self.rol_gerencia()
+        self.client.force_authenticate(self.superadmin)
+        respuesta = self.nuevo_usuario(
+            'GERENCIA', id_proyectos=[self.proyecto.pk, self.otro_proyecto.pk]
+        )
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        self.assertEqual(len(respuesta.data['data']['proyectos']), 2)
 
     def test_seguridad_exige_sesion(self):
         self.client.force_authenticate(None)

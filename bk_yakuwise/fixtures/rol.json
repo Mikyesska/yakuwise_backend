@@ -38,5 +38,13 @@
       "nombre_rol": "CLIENTE",
       "estado": true
     }
+  },
+  {
+    "model": "security.rol",
+    "pk": 6,
+    "fields": {
+      "nombre_rol": "GERENCIA",
+      "estado": true
+    }
   }
 ]

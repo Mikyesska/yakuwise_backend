@@ -182,5 +182,21 @@
       "id_rol": 1,
       "id_menu": 24
     }
+  },
+  {
+    "model": "security.rolmenus",
+    "pk": 31,
+    "fields": {
+      "id_rol": 6,
+      "id_menu": 22
+    }
+  },
+  {
+    "model": "security.rolmenus",
+    "pk": 32,
+    "fields": {
+      "id_rol": 6,
+      "id_menu": 25
+    }
   }
 ]

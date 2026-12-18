@@ -16,6 +16,7 @@ from .views import (
     ParametroViewSet,
     PlantaViewSet,
     PuntoMuestreoViewSet,
+    CumplimientoViewSet,
     TendenciaViewSet,
     TipoActividadViewSet,
     TipoErrorViewSet,
@@ -42,6 +43,7 @@ router.register(r'monitoreos', MonitoreoViewSet)
 router.register(r'anormalidades', AnormalidadViewSet)
 router.register(r'notificaciones', NotificacionViewSet)
 router.register(r'tendencias', TendenciaViewSet, basename='tendencias')
+router.register(r'cumplimiento', CumplimientoViewSet, basename='cumplimiento')
 router.register(r'tipos-actividad', TipoActividadViewSet)
 router.register(r'actividades', ActividadViewSet)
 

@@ -2,6 +2,8 @@
 
 - El superadmin ve y administra todo.
 - Un administrador administra los proyectos que le asignó el superadmin.
+- Gerencia ve, sin administrar, los proyectos que le asignó el superadmin
+  (todas sus plantas, también las que se agreguen después).
 - Supervisores, operadores y clientes ven las plantas que se les asignaron.
 
 Lo que cada uno puede hacer en esas plantas lo siguen decidiendo los menús de su
@@ -17,6 +19,9 @@ from apps.security.models import Usuario, UsuarioRol
 from .models import Planta
 
 ROL_ADMINISTRADOR = 'ADMINISTRADOR'
+ROL_GERENCIA = 'GERENCIA'
+# Roles a los que se asignan proyectos completos (y solo el superadmin los da)
+ROLES_CON_PROYECTOS = (ROL_ADMINISTRADOR, ROL_GERENCIA)
 
 SIN_ACCESO_PLANTA = 'No tiene acceso a esta planta.'
 SIN_ACCESO_PROYECTO = 'No administra este proyecto.'
@@ -32,9 +37,22 @@ def es_administrador(usuario):
     ).exists()
 
 
+def trabaja_con_proyectos(usuario):
+    """Tiene activo un rol al que se asignan proyectos completos."""
+    return UsuarioRol.objects.filter(
+        id_usuario=usuario,
+        estado=True,
+        id_rol__estado=True,
+        id_rol__nombre_rol__in=ROLES_CON_PROYECTOS,
+    ).exists()
+
+
 def proyectos_administrados(usuario):
     if usuario.is_superuser:
         return Proyecto.objects.all()
+    # Un proyecto asignado a gerencia se ve, pero no se administra
+    if not es_administrador(usuario):
+        return Proyecto.objects.none()
     return Proyecto.objects.filter(administradores__id_usuario=usuario)
 
 
@@ -52,6 +70,8 @@ def plantas_administradas(usuario):
     """Las de sus proyectos: puede cambiar su configuración."""
     if usuario.is_superuser:
         return Planta.objects.all()
+    if not es_administrador(usuario):
+        return Planta.objects.none()
     return Planta.objects.filter(proyecto__administradores__id_usuario=usuario)
 
 
@@ -69,7 +89,8 @@ def usuarios_gestionables(usuario):
     """Usuarios que puede ver y editar en la pantalla Usuarios.
 
     El superadmin, a todos (menos otros superadmins). Un administrador, a quienes
-    trabajan en plantas de sus proyectos, sin incluir a otros administradores.
+    trabajan en plantas de sus proyectos y a la gerencia de sus proyectos, sin
+    incluir a otros administradores.
     """
     usuarios = Usuario.objects.exclude(is_superuser=True)
     if usuario.is_superuser:
@@ -78,7 +99,10 @@ def usuarios_gestionables(usuario):
         estado=True, id_rol__nombre_rol=ROL_ADMINISTRADOR
     ).values('id_usuario')
     return (
-        usuarios.filter(plantas_asignadas__id_planta__in=plantas_administradas(usuario))
+        usuarios.filter(
+            Q(plantas_asignadas__id_planta__in=plantas_administradas(usuario))
+            | Q(proyectos_asignados__id_proyecto__in=proyectos_administrados(usuario))
+        )
         .exclude(pk__in=administradores)
         .distinct()
     )

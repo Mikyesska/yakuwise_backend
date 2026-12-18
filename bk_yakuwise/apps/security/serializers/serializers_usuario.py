@@ -8,7 +8,11 @@ from rest_framework import serializers
 
 from apps.monitoring.alcance import (
     ROL_ADMINISTRADOR,
-    es_administrador,
+    ROL_GERENCIA,
+    ROLES_CON_PROYECTOS,
+    proyectos_administrados,
+    proyectos_visibles,
+    trabaja_con_proyectos,
     plantas_administradas,
     plantas_visibles,
     usuarios_gestionables,
@@ -22,8 +26,14 @@ from .serializers_persona import PersonaSerializer
 SOLO_SUPERADMIN_ADMINISTRADOR = (
     'Solo el superadministrador puede dar el rol Administrador.'
 )
-SOLO_SUPERADMIN_PROYECTOS = 'Solo el superadministrador asigna proyectos.'
-PROYECTOS_SOLO_ADMINISTRADOR = 'Solo un usuario con rol Administrador tiene proyectos.'
+SOLO_SUPERADMIN_PROYECTOS = (
+    'Solo el superadministrador asigna proyectos a un administrador.'
+)
+PROYECTO_AJENO = 'Solo puede asignar los proyectos que administra.'
+PROYECTO_REQUERIDO = 'Asigne al menos un proyecto.'
+PROYECTOS_SOLO_ADMINISTRADOR = (
+    'Solo un usuario con rol Administrador o Gerencia tiene proyectos.'
+)
 PLANTA_AJENA = 'Solo puede asignar plantas de los proyectos que administra.'
 PLANTA_REQUERIDA = 'Asigne al menos una planta.'
 USUARIO_AJENO = (
@@ -97,11 +107,12 @@ class UsuarioSerializer(serializers.ModelSerializer):
         return self.context['request'].user
 
     def get_proyectos(self, obj):
+        # Solo los que puede ver quien consulta, como las plantas
         return [
             {'id_proyecto': p.pk, 'nombre_proyecto': p.nombre_proyecto}
-            for p in Proyecto.objects.filter(administradores__id_usuario=obj).order_by(
-                'nombre_proyecto'
-            )
+            for p in proyectos_visibles(self._actor)
+            .filter(administradores__id_usuario=obj)
+            .order_by('nombre_proyecto')
         ]
 
     def get_plantas(self, obj):
@@ -130,19 +141,33 @@ class UsuarioSerializer(serializers.ModelSerializer):
                     id_usuario=self.instance, estado=True
                 ).values_list('id_rol', flat=True)
             )
-        sera_administrador = Rol.objects.filter(
-            pk__in=id_roles or [], nombre_rol=ROL_ADMINISTRADOR
-        ).exists()
+        nombres_roles = set(
+            Rol.objects.filter(pk__in=id_roles or []).values_list('nombre_rol', flat=True)
+        )
+        # Administrador y Gerencia trabajan con proyectos completos
+        tendra_proyectos = bool(nombres_roles & set(ROLES_CON_PROYECTOS))
+        sera_administrador = ROL_ADMINISTRADOR in nombres_roles
+        sera_gerencia = ROL_GERENCIA in nombres_roles
         errores = {}
 
         if not actor.is_superuser:
+            # El administrador da Gerencia con sus proyectos; Administrador, solo el superadmin
             if 'id_roles' in attrs and sera_administrador:
                 errores['id_roles'] = [SOLO_SUPERADMIN_ADMINISTRADOR]
-            if attrs.get('id_proyectos'):
-                errores['id_proyectos'] = [SOLO_SUPERADMIN_PROYECTOS]
-            if self.instance is None and not attrs.get('id_plantas'):
-                errores['id_plantas'] = [PLANTA_REQUERIDA]
-        elif attrs.get('id_proyectos') and not sera_administrador:
+            id_proyectos = attrs.get('id_proyectos')
+            if id_proyectos:
+                if not sera_gerencia:
+                    errores['id_proyectos'] = [PROYECTOS_SOLO_ADMINISTRADOR]
+                elif proyectos_administrados(actor).filter(
+                    pk__in=id_proyectos
+                ).count() != len(set(id_proyectos)):
+                    errores['id_proyectos'] = [PROYECTO_AJENO]
+            if self.instance is None:
+                if sera_gerencia and not id_proyectos:
+                    errores['id_proyectos'] = [PROYECTO_REQUERIDO]
+                elif not sera_gerencia and not attrs.get('id_plantas'):
+                    errores['id_plantas'] = [PLANTA_REQUERIDA]
+        elif attrs.get('id_proyectos') and not tendra_proyectos:
             errores['id_proyectos'] = [PROYECTOS_SOLO_ADMINISTRADOR]
 
         id_plantas = attrs.get('id_plantas')
@@ -161,22 +186,22 @@ class UsuarioSerializer(serializers.ModelSerializer):
         return attrs
 
     def _assign_acceso(self, usuario, id_proyectos, id_plantas):
-        """Guarda proyectos (solo superadmin) y plantas.
+        """Guarda proyectos y plantas.
 
-        Un administrador solo cambia las plantas de sus proyectos: las que el
-        usuario tenga en otros proyectos se conservan.
+        Un administrador solo cambia los proyectos y plantas que administra: lo
+        que el usuario tenga en otros proyectos se conserva.
         """
         actor = self._actor
-        if id_proyectos is not None and actor.is_superuser:
-            UsuarioProyecto.objects.filter(id_usuario=usuario).exclude(
-                id_proyecto__in=id_proyectos
-            ).delete()
+        if id_proyectos is not None:
+            UsuarioProyecto.objects.filter(
+                id_usuario=usuario, id_proyecto__in=proyectos_administrados(actor)
+            ).exclude(id_proyecto__in=id_proyectos).delete()
             for id_proyecto in id_proyectos:
                 UsuarioProyecto.objects.get_or_create(
                     id_usuario=usuario, id_proyecto_id=id_proyecto
                 )
-        if not es_administrador(usuario):
-            # Sin el rol, los proyectos ya no le darían acceso a nada que administre
+        if not trabaja_con_proyectos(usuario):
+            # Sin Administrador ni Gerencia, los proyectos ya no le darían acceso
             UsuarioProyecto.objects.filter(id_usuario=usuario).delete()
         if id_plantas is not None:
             UsuarioPlanta.objects.filter(

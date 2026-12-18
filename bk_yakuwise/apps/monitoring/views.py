@@ -83,6 +83,7 @@ from .serializers import (
 from .services import (
     DIAS_TENDENCIA_MAXIMO,
     construir_jornada,
+    construir_cumplimiento,
     construir_tendencias,
     corregir_medicion,
     puede_corregir,
@@ -1054,6 +1055,44 @@ class TendenciaViewSet(viewsets.ViewSet):
     @staticmethod
     def _error(mensaje):
         return Response({'error': mensaje}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class AccesoCumplimiento(AccesoMonitoreo):
+    """Solo quien tiene el menú Cumplimiento (en los fixtures, el rol Gerencia)."""
+
+    message = 'Tu rol no tiene acceso al cumplimiento consolidado.'
+    RUTA = '/api/monitoreo/cumplimiento'
+
+
+class CumplimientoViewSet(viewsets.ViewSet):
+    """Vista consolidada: ?desde=2026-11-17&hasta=2026-12-16 (últimos 30 días si no).
+
+    Abarca todos los proyectos y plantas que ve quien consulta.
+    """
+
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+    permission_classes = [IsAuthenticated, AccesoCumplimiento]
+
+    def list(self, request):
+        parametros = request.query_params
+        try:
+            hasta = TendenciaViewSet._fecha(parametros.get('hasta')) or timezone.localdate()
+            desde = TendenciaViewSet._fecha(parametros.get('desde')) or (
+                hasta - timedelta(days=29)
+            )
+        except ValueError:
+            return TendenciaViewSet._error('Indique fechas válidas.')
+        if desde > hasta:
+            return TendenciaViewSet._error(
+                'La fecha inicial no puede ser posterior a la final.'
+            )
+        if (hasta - desde).days + 1 > DIAS_TENDENCIA_MAXIMO:
+            return TendenciaViewSet._error(
+                f'Elija un periodo de hasta {DIAS_TENDENCIA_MAXIMO} días.'
+            )
+        return Response(
+            construir_cumplimiento(plantas_visibles(request.user), desde, hasta)
+        )
 
 
 class TipoActividadViewSet(viewsets.ModelViewSet):

@@ -3,7 +3,7 @@ from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
-from rest_framework.authentication import TokenAuthentication
+from rest_framework.authentication import SessionAuthentication, TokenAuthentication
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -11,6 +11,8 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.monitoring.alcance import usuarios_gestionables
 
 from .models import Menus, Modulo, Rol, RolMenus, TipoDocumento, Usuario, UsuarioRol
 from .serializers import (
@@ -181,6 +183,7 @@ class LoginView(APIView):
                         "last_login": user.last_login,
                         "pass_actualizado": user.pass_actualizado,
                         "token": token.key,
+                        "es_superusuario": user.is_superuser,
                         "roles": roles,
                         "modulos": modulos_con_menus,
                     },
@@ -360,6 +363,7 @@ class MeView(APIView):
                         "last_login": user.last_login,
                         "pass_actualizado": user.pass_actualizado,
                         "token": token.key,
+                        "es_superusuario": user.is_superuser,
                         "roles": roles,
                         "modulos": modulos_con_menus,
                     },
@@ -477,8 +481,17 @@ class UsuarioViewSet(viewsets.ModelViewSet):
         'id_persona__numero_documento',
     ]
     ordering_fields = ['id_usuario', 'nombre_usuario', 'fecha_creacion']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
+
+    def get_queryset(self):
+        # Cada administrador ve solo a la gente de sus proyectos
+        return (
+            super()
+            .get_queryset()
+            .filter(pk__in=usuarios_gestionables(self.request.user).values('pk'))
+        )
 
     def create(self, request, *args, **kwargs):
         try:
@@ -499,10 +512,8 @@ class UsuarioViewSet(viewsets.ModelViewSet):
             )
 
     def permission_denied(self, request, message=None, code=None):
-        return Response(
-            {"error": ERROR_PERMISO_DENEGADO},
-            status=status.HTTP_403_FORBIDDEN,
-        )
+        # Debe lanzar el error: devolver una respuesta no detiene la petición
+        super().permission_denied(request, message=ERROR_PERMISO_DENEGADO, code=code)
 
     def update(self, request, *args, **kwargs):
         try:
@@ -558,6 +569,7 @@ class RolViewSet(viewsets.ModelViewSet):
     filterset_fields = ['estado']
     search_fields = ['nombre_rol', 'estado']
     ordering_fields = ['id_rol', 'nombre_rol', 'estado']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination  # aquí aplicas el paginador
 
@@ -584,10 +596,8 @@ class RolViewSet(viewsets.ModelViewSet):
 
     # --- 403 Forbidden ---
     def permission_denied(self, request, message=None, code=None):
-        return Response(
-            {"error": ERROR_PERMISO_DENEGADO},
-            status=status.HTTP_403_FORBIDDEN,
-        )
+        # Debe lanzar el error: devolver una respuesta no detiene la petición
+        super().permission_denied(request, message=ERROR_PERMISO_DENEGADO, code=code)
 
     def update(self, request, *args, **kwargs):
         try:
@@ -619,6 +629,7 @@ class ModuloViewSet(viewsets.ModelViewSet):
     filterset_fields = ['estado']
     search_fields = ['nombre_modulo', 'estado']
     ordering_fields = ['id_modulo', 'nombre_modulo', 'estado']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
 
@@ -683,10 +694,8 @@ class ModuloViewSet(viewsets.ModelViewSet):
             )
 
     def permission_denied(self, request, message=None, code=None):
-        return Response(
-            {"error": ERROR_PERMISO_DENEGADO},
-            status=status.HTTP_403_FORBIDDEN,
-        )
+        # Debe lanzar el error: devolver una respuesta no detiene la petición
+        super().permission_denied(request, message=ERROR_PERMISO_DENEGADO, code=code)
 
 
 class MenusViewSet(viewsets.ModelViewSet):
@@ -700,6 +709,7 @@ class MenusViewSet(viewsets.ModelViewSet):
     filterset_fields = ['id_modulo', 'estado']
     search_fields = ['ruta', 'id_modulo__nombre_modulo', 'estado', 'nombre_menu']
     ordering_fields = ['id_menu', 'nivel', 'orden', 'ruta']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
 
@@ -764,10 +774,8 @@ class MenusViewSet(viewsets.ModelViewSet):
             )
 
     def permission_denied(self, request, message=None, code=None):
-        return Response(
-            {"error": ERROR_PERMISO_DENEGADO},
-            status=status.HTTP_403_FORBIDDEN,
-        )
+        # Debe lanzar el error: devolver una respuesta no detiene la petición
+        super().permission_denied(request, message=ERROR_PERMISO_DENEGADO, code=code)
 
 
 class RolMenusViewSet(viewsets.ModelViewSet):
@@ -781,6 +789,7 @@ class RolMenusViewSet(viewsets.ModelViewSet):
     filterset_fields = ['id_menu', 'id_rol', 'id_rol__estado']
     search_fields = ['id_rol__nombre_rol', 'id_menu__ruta']
     ordering_fields = ['id_rol_menus', 'id_rol', 'id_menu']
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
 
@@ -841,7 +850,5 @@ class RolMenusViewSet(viewsets.ModelViewSet):
             )
 
     def permission_denied(self, request, message=None, code=None):
-        return Response(
-            {"error": ERROR_PERMISO_DENEGADO},
-            status=status.HTTP_403_FORBIDDEN,
-        )
+        # Debe lanzar el error: devolver una respuesta no detiene la petición
+        super().permission_denied(request, message=ERROR_PERMISO_DENEGADO, code=code)

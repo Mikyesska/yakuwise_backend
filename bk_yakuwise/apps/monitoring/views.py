@@ -21,6 +21,11 @@ from rest_framework.response import Response
 from apps.security.models import RolMenus, UsuarioRol
 from apps.security.views import CustomPagination
 
+from .alcance import (
+    AlcancePlantaMixin,
+    exigir_proyecto_administrado,
+    plantas_visibles,
+)
 from .avisos import RUTA_ANORMALIDADES
 from .excel import libro_tendencias
 from .models import (
@@ -265,7 +270,7 @@ class ParametroViewSet(viewsets.ModelViewSet):
     pagination_class = CustomPagination
 
 
-class PlantaViewSet(viewsets.ModelViewSet):
+class PlantaViewSet(AlcancePlantaMixin, viewsets.ModelViewSet):
     queryset = Planta.objects.select_related('tipo_planta', 'proyecto').all()
     serializer_class = PlantaSerializer
     filter_backends = [
@@ -292,12 +297,26 @@ class PlantaViewSet(viewsets.ModelViewSet):
     authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
+    ruta_planta = 'pk'
+
+    def perform_create(self, serializer):
+        exigir_proyecto_administrado(
+            self.request.user, serializer.validated_data['proyecto']
+        )
+        serializer.save()
+
+    def perform_update(self, serializer):
+        proyecto = serializer.validated_data.get('proyecto')
+        if proyecto is not None:
+            exigir_proyecto_administrado(self.request.user, proyecto)
+        serializer.save()
 
     @action(detail=True, methods=['get'])
     def flujo(self, request, pk=None):
         """Planta con etapas → puntos de muestreo → parámetros, en una respuesta."""
         planta = get_object_or_404(
-            Planta.objects.select_related('tipo_planta', 'proyecto'), pk=pk
+            plantas_visibles(request.user).select_related('tipo_planta', 'proyecto'),
+            pk=pk,
         )
         etapas = list(planta.etapas.order_by('orden', 'id_etapa'))
         puntos = PuntoMuestreo.objects.filter(id_etapa__in=etapas).order_by(
@@ -395,7 +414,7 @@ class PlantaViewSet(viewsets.ModelViewSet):
         )
 
 
-class EtapaViewSet(viewsets.ModelViewSet):
+class EtapaViewSet(AlcancePlantaMixin, viewsets.ModelViewSet):
     queryset = Etapa.objects.select_related('id_planta').all()
     serializer_class = EtapaSerializer
     filter_backends = [
@@ -415,6 +434,10 @@ class EtapaViewSet(viewsets.ModelViewSet):
     authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
+    ruta_planta = 'id_planta'
+
+    def planta_de(self, datos):
+        return datos['id_planta']
 
     def destroy(self, request, *args, **kwargs):
         """Elimina la etapa junto con sus puntos de muestreo, límites y horarios."""
@@ -427,7 +450,7 @@ class EtapaViewSet(viewsets.ModelViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class PuntoMuestreoViewSet(viewsets.ModelViewSet):
+class PuntoMuestreoViewSet(AlcancePlantaMixin, viewsets.ModelViewSet):
     queryset = PuntoMuestreo.objects.select_related('id_etapa__id_planta').all()
     serializer_class = PuntoMuestreoSerializer
     filter_backends = [
@@ -452,6 +475,10 @@ class PuntoMuestreoViewSet(viewsets.ModelViewSet):
     authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
+    ruta_planta = 'id_etapa__id_planta'
+
+    def planta_de(self, datos):
+        return datos['id_etapa'].id_planta
 
     def destroy(self, request, *args, **kwargs):
         """Elimina el punto junto con sus límites y horarios de medición."""
@@ -532,14 +559,21 @@ class PuntoMuestreoViewSet(viewsets.ModelViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class LimiteParametroViewSet(viewsets.ModelViewSet):
+class PlantaDelPuntoMixin(AlcancePlantaMixin):
+    ruta_planta = 'id_punto_muestreo__id_etapa__id_planta'
+
+    def planta_de(self, datos):
+        return datos['id_punto_muestreo'].id_etapa.id_planta
+
+
+class LimiteParametroViewSet(PlantaDelPuntoMixin, viewsets.ModelViewSet):
     queryset = LimiteParametro.objects.all()
     serializer_class = LimiteParametroSerializer
     authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
 
 
-class ParametroPuntoMuestreoViewSet(viewsets.ModelViewSet):
+class ParametroPuntoMuestreoViewSet(PlantaDelPuntoMixin, viewsets.ModelViewSet):
     queryset = ParametroPuntoMuestreo.objects.select_related(
         'id_parametro', 'id_frecuencia', 'id_horario'
     ).all()
@@ -641,6 +675,14 @@ class MonitoreoViewSet(
     permission_classes = [IsAuthenticated, AccesoMonitoreo]
     pagination_class = CustomPagination
 
+    def get_queryset(self):
+        ruta = 'id_parametro_punto_muestreo__id_punto_muestreo__id_etapa__id_planta'
+        return (
+            super()
+            .get_queryset()
+            .filter(**{f'{ruta}__in': plantas_visibles(self.request.user)})
+        )
+
     @action(detail=False, methods=['get'])
     def jornada(self, request):
         """Hoja de registro de una planta en un día: ?planta=1&fecha=2026-12-15."""
@@ -655,7 +697,7 @@ class MonitoreoViewSet(
                 {'error': 'Indique una planta y una fecha válidas.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        planta = get_object_or_404(Planta, pk=id_planta)
+        planta = get_object_or_404(plantas_visibles(request.user), pk=id_planta)
         return Response(construir_jornada(planta, fecha, request.user))
 
     @action(detail=False, methods=['post'])
@@ -663,6 +705,19 @@ class MonitoreoViewSet(
         """Guarda las mediciones enviadas: todas o ninguna."""
         serializer = RegistrarMonitoreoSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        ids = {
+            r['id_parametro_punto_muestreo']
+            for r in serializer.validated_data['registros']
+        }
+        propias = ParametroPuntoMuestreo.objects.filter(
+            pk__in=ids,
+            id_punto_muestreo__id_etapa__id_planta__in=plantas_visibles(request.user),
+        ).count()
+        if propias != len(ids):
+            return Response(
+                {'error': 'Solo puede registrar en las plantas que tiene asignadas.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         creados, errores, avisados = registrar_mediciones(
             serializer.validated_data['fecha'],
             serializer.validated_data['registros'],
@@ -763,6 +818,19 @@ class AnormalidadViewSet(
     authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated, AccesoAnormalidades]
     pagination_class = CustomPagination
+
+    def get_queryset(self):
+        return (
+            super()
+            .get_queryset()
+            .filter(
+                **{
+                    f'{RUTA_PUNTO}__id_etapa__id_planta__in': plantas_visibles(
+                        self.request.user
+                    )
+                }
+            )
+        )
 
     @action(detail=False, methods=['get'])
     def resumen(self, request):
@@ -905,7 +973,11 @@ class TendenciaViewSet(viewsets.ViewSet):
             return self._error(
                 f'Elija un periodo de hasta {DIAS_TENDENCIA_MAXIMO} días.'
             )
-        return get_object_or_404(Planta, pk=id_planta), desde, hasta
+        return (
+            get_object_or_404(plantas_visibles(request.user), pk=id_planta),
+            desde,
+            hasta,
+        )
 
     @staticmethod
     def _fecha(texto):

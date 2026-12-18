@@ -545,3 +545,33 @@ class LimiteParametro(models.Model):
         if self.limite_superior is not None and valor > self.limite_superior:
             return True
         return False
+
+
+# Plantas en las que trabaja un supervisor, operador o cliente
+class UsuarioPlanta(models.Model):
+    id_usuario_planta = models.AutoField(primary_key=True)
+    id_usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        db_column='id_usuario',
+        related_name='plantas_asignadas',
+    )
+    id_planta = models.ForeignKey(
+        Planta,
+        on_delete=models.CASCADE,
+        db_column='id_planta',
+        related_name='usuarios_asignados',
+    )
+
+    class Meta:
+        db_table = 'usuario_planta'
+        verbose_name = "Planta de usuario"
+        verbose_name_plural = "Plantas de usuarios"
+        constraints = [
+            models.UniqueConstraint(
+                fields=['id_usuario', 'id_planta'], name='uq_usuario_planta'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.id_usuario_id} → {self.id_planta}"

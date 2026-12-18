@@ -9,8 +9,16 @@ from django.utils import timezone
 from openpyxl import load_workbook
 from rest_framework.test import APITestCase
 
-from apps.project.models import Cliente, Proyecto
-from apps.security.models import Menus, Modulo, Rol, RolMenus, Usuario, UsuarioRol
+from apps.project.models import Cliente, Proyecto, UsuarioProyecto
+from apps.security.models import (
+    Menus,
+    Modulo,
+    Rol,
+    RolMenus,
+    TipoDocumento,
+    Usuario,
+    UsuarioRol,
+)
 
 from .avisos import enviar_correos
 from .excel import _nombre_hoja
@@ -30,6 +38,7 @@ from .models import (
     TipoParametro,
     TipoPlanta,
     UnidadMedida,
+    UsuarioPlanta,
 )
 
 URL = '/api/monitoreo/monitoreos/'
@@ -121,6 +130,9 @@ class MonitoreoTestCase(APITestCase):
             )
             for nombre, hora in (('Mañana', 8), ('Tarde', 14))
         )
+        # Cada quien ve solo sus plantas
+        for usuario in (cls.operador, cls.otro_operador, cls.supervisor, cls.cliente):
+            UsuarioPlanta.objects.create(id_usuario=usuario, id_planta=cls.planta)
 
     @classmethod
     def crear_usuario(cls, nombre, rol):
@@ -368,7 +380,10 @@ class AnormalidadTests(MonitoreoTestCase):
         self.assertEqual(Notificacion.objects.count(), 1)
 
     def test_si_falla_el_correo_igual_se_guarda_y_avisa(self):
-        self.crear_usuario('supervisor2', 'SUPERVISOR')
+        UsuarioPlanta.objects.create(
+            id_usuario=self.crear_usuario('supervisor2', 'SUPERVISOR'),
+            id_planta=self.planta,
+        )
         with (
             patch(
                 'apps.monitoring.avisos.EmailMultiAlternatives.send',
@@ -399,6 +414,7 @@ class AnormalidadTests(MonitoreoTestCase):
 
     def test_campana_lee_solo_lo_propio(self):
         otro = self.crear_usuario('supervisor2', 'SUPERVISOR')
+        UsuarioPlanta.objects.create(id_usuario=otro, id_planta=self.planta)
         anormalidad = self.crear_anormalidad()
         datos = self.client.get(URL_AVISOS).data
         self.assertEqual((datos['count'], datos['no_leidas']), (1, 1))
@@ -670,3 +686,256 @@ class TendenciaTests(MonitoreoTestCase):
         self.assertEqual(_nombre_hoja('Resumen', usados), 'Resumen (2)')
         largo = _nombre_hoja('S' * 40, usados)
         self.assertEqual((len(largo), len(_nombre_hoja('S' * 40, usados))), (31, 31))
+
+
+URL_PLANTAS = '/api/monitoreo/plantas/'
+URL_PROYECTOS = '/api/proyectos/'
+URL_USUARIOS = '/security/usuarios/'
+
+
+class AlcanceTests(MonitoreoTestCase):
+    """Cada usuario ve y gestiona solo sus proyectos y plantas."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.roles['ADMINISTRADOR'] = Rol.objects.create(
+            nombre_rol='ADMINISTRADOR', estado=True
+        )
+        RolMenus.objects.create(
+            id_rol=cls.roles['SUPERVISOR'],
+            id_menu=Menus.objects.create(
+                nivel=1,
+                orden=3,
+                ruta='/api/monitoreo/reportes',
+                nombre_menu='Reportes',
+                id_modulo=Modulo.objects.get(),
+                estado=True,
+            ),
+        )
+        for menu in Menus.objects.all():
+            RolMenus.objects.create(id_rol=cls.roles['ADMINISTRADOR'], id_menu=menu)
+        cls.proyecto = cls.planta.proyecto
+        cls.otro_proyecto = Proyecto.objects.create(
+            nombre_proyecto='P2', estado=True, id_cliente=cls.proyecto.id_cliente
+        )
+        cls.otra_planta = Planta.objects.create(
+            nombre_planta='PTAP',
+            abreviatura_planta='P2',
+            estado=True,
+            proyecto=cls.otro_proyecto,
+            tipo_planta=cls.planta.tipo_planta,
+        )
+        cls.otra_etapa = Etapa.objects.create(
+            nombre_etapa='Captación', id_planta=cls.otra_planta
+        )
+        cls.otra_asignacion = ParametroPuntoMuestreo.objects.create(
+            id_parametro=cls.manana.id_parametro,
+            id_punto_muestreo=PuntoMuestreo.objects.create(
+                nombre_punto_muestreo='Toma', id_etapa=cls.otra_etapa
+            ),
+            id_frecuencia=cls.manana.id_frecuencia,
+            id_horario=cls.manana.id_horario,
+        )
+        cls.admin = cls.crear_usuario('admin', 'ADMINISTRADOR')
+        UsuarioProyecto.objects.create(id_usuario=cls.admin, id_proyecto=cls.proyecto)
+        cls.otro_admin = cls.crear_usuario('admin2', 'ADMINISTRADOR')
+        UsuarioProyecto.objects.create(
+            id_usuario=cls.otro_admin, id_proyecto=cls.otro_proyecto
+        )
+        cls.otro_supervisor = cls.crear_usuario('supervisorb', 'SUPERVISOR')
+        UsuarioPlanta.objects.create(
+            id_usuario=cls.otro_supervisor, id_planta=cls.otra_planta
+        )
+        cls.superadmin = Usuario.objects.create_superuser('root', 'root@x.pe', 'clave')
+        cls.dni = TipoDocumento.objects.create(
+            id_tipo_documento=1, nombre_tipo_documento='DNI', estado=True
+        )
+
+    def nuevo_usuario(self, rol, documento='12345678', **acceso):
+        return self.client.post(
+            URL_USUARIOS,
+            {
+                'email_institucional': f'{documento}@x.pe',
+                'estado': True,
+                'persona': {
+                    'id_tipo_documento': self.dni.pk,
+                    'numero_documento': documento,
+                    'nombres': 'Ana',
+                    'apellido_paterno': 'Díaz',
+                    'genero': 'F',
+                    'estado': True,
+                },
+                'id_roles': [self.roles[rol].pk],
+                **acceso,
+            },
+            format='json',
+        )
+
+    def ids(self, url, campo):
+        return {fila[campo] for fila in self.client.get(url).data['results']}
+
+    def test_operador_solo_ve_y_registra_en_su_planta(self):
+        otra = self.otra_planta.pk
+        self.assertEqual(
+            self.client.get(f'{URL}jornada/', {'planta': otra}).status_code, 404
+        )
+        respuesta = self.registrar((self.otra_asignacion, '7'))
+        self.assertEqual(respuesta.status_code, 403)
+        self.assertEqual(self.registrar((self.manana, '7')).status_code, 201)
+        self.assertEqual(self.ids(URL_PLANTAS, 'id_planta'), {self.planta.pk})
+
+    def test_otra_planta_no_aparece_en_historial_ni_reportes(self):
+        self.client.force_authenticate(self.otro_supervisor)
+        self.registrar((self.otra_asignacion, '7'))
+        self.client.force_authenticate(self.supervisor)
+        self.assertEqual(self.client.get(URL).data['count'], 0)
+        respuesta = self.client.get(URL_TENDENCIAS, {'planta': self.otra_planta.pk})
+        self.assertEqual(respuesta.status_code, 404)
+
+    def test_aviso_solo_a_quien_ve_la_planta(self):
+        with patch('apps.monitoring.avisos._en_segundo_plano', enviar_correos):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.registrar((self.manana, '9.4'))
+        avisados = set(Notificacion.objects.values_list('id_usuario', flat=True))
+        self.assertEqual(avisados, {self.supervisor.pk, self.admin.pk})
+        self.assertEqual(
+            sorted(c.to[0] for c in mail.outbox), ['admin@x.pe', 'supervisor@x.pe']
+        )
+
+    def test_administrador_gestiona_solo_sus_proyectos(self):
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.ids(URL_PLANTAS, 'id_planta'), {self.planta.pk})
+        self.assertEqual(self.ids(URL_PROYECTOS, 'id_proyecto'), {self.proyecto.pk})
+        nueva = {
+            'nombre_planta': 'Nueva',
+            'abreviatura_planta': 'N',
+            'estado': True,
+            'tipo_planta': self.planta.tipo_planta_id,
+        }
+        respuesta = self.client.post(
+            URL_PLANTAS, {**nueva, 'proyecto': self.otro_proyecto.pk}, format='json'
+        )
+        self.assertEqual(respuesta.status_code, 403)
+        respuesta = self.client.post(
+            URL_PLANTAS, {**nueva, 'proyecto': self.proyecto.pk}, format='json'
+        )
+        self.assertEqual(respuesta.status_code, 201)
+        respuesta = self.client.patch(
+            f'/api/monitoreo/etapas/{self.otra_etapa.pk}/',
+            {'nombre_etapa': 'X'},
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, 404)
+        respuesta = self.client.patch(
+            f'{URL_PROYECTOS}{self.proyecto.pk}/',
+            {'nombre_proyecto': 'P1 renombrado'},
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(
+            self.client.delete(f'{URL_PROYECTOS}{self.proyecto.pk}/').status_code, 403
+        )
+        respuesta = self.client.post(
+            URL_PROYECTOS,
+            {
+                'nombre_proyecto': 'P3',
+                'estado': True,
+                'id_cliente': self.proyecto.id_cliente_id,
+            },
+            format='json',
+        )
+        self.assertEqual(respuesta.status_code, 403)
+
+    def test_superadmin_ve_todo(self):
+        self.client.force_authenticate(self.superadmin)
+        self.assertEqual(
+            self.ids(URL_PLANTAS, 'id_planta'), {self.planta.pk, self.otra_planta.pk}
+        )
+        self.assertEqual(
+            self.client.get(
+                f'{URL}jornada/', {'planta': self.otra_planta.pk}
+            ).status_code,
+            200,
+        )
+
+    def test_administrador_ve_solo_la_gente_de_sus_plantas(self):
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(
+            self.ids(URL_USUARIOS, 'nombre_usuario'),
+            {'operador', 'otro', 'supervisor', 'cliente'},
+        )
+
+    def test_administrador_crea_usuarios_solo_en_sus_plantas(self):
+        self.client.force_authenticate(self.admin)
+        casos = [
+            ('OPERADOR', {}, 'id_plantas'),
+            ('OPERADOR', {'id_plantas': [self.otra_planta.pk]}, 'id_plantas'),
+            ('ADMINISTRADOR', {'id_plantas': [self.planta.pk]}, 'id_roles'),
+            (
+                'OPERADOR',
+                {'id_plantas': [self.planta.pk], 'id_proyectos': [self.proyecto.pk]},
+                'id_proyectos',
+            ),
+        ]
+        for rol, acceso, campo in casos:
+            with self.subTest(rol=rol, acceso=acceso):
+                respuesta = self.nuevo_usuario(rol, **acceso)
+                self.assertEqual(respuesta.status_code, 400)
+                self.assertIn(campo, respuesta.data['detalles'])
+        respuesta = self.nuevo_usuario('OPERADOR', id_plantas=[self.planta.pk])
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        self.assertEqual(
+            [p['id_planta'] for p in respuesta.data['data']['plantas']],
+            [self.planta.pk],
+        )
+
+    def test_administrador_no_toma_un_usuario_ajeno_por_su_documento(self):
+        self.client.force_authenticate(self.superadmin)
+        self.nuevo_usuario('OPERADOR', '87654321', id_plantas=[self.otra_planta.pk])
+        self.client.force_authenticate(self.admin)
+        respuesta = self.nuevo_usuario(
+            'OPERADOR', '87654321', id_plantas=[self.planta.pk]
+        )
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertIn('persona', respuesta.data['detalles'])
+        ajeno = Usuario.objects.get(email_institucional='87654321@x.pe')
+        self.assertEqual(
+            list(ajeno.plantas_asignadas.values_list('id_planta', flat=True)),
+            [self.otra_planta.pk],
+        )
+
+    def test_administrador_conserva_las_plantas_de_otros_proyectos(self):
+        UsuarioPlanta.objects.create(
+            id_usuario=self.operador, id_planta=self.otra_planta
+        )
+        self.client.force_authenticate(self.admin)
+        respuesta = self.client.patch(
+            f'{URL_USUARIOS}{self.operador.pk}/', {'id_plantas': []}, format='json'
+        )
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(
+            list(self.operador.plantas_asignadas.values_list('id_planta', flat=True)),
+            [self.otra_planta.pk],
+        )
+
+    def test_superadmin_asigna_proyectos_solo_a_administradores(self):
+        self.client.force_authenticate(self.superadmin)
+        respuesta = self.nuevo_usuario(
+            'OPERADOR', id_proyectos=[self.proyecto.pk], id_plantas=[self.planta.pk]
+        )
+        self.assertEqual(respuesta.status_code, 400)
+        respuesta = self.nuevo_usuario(
+            'ADMINISTRADOR', id_proyectos=[self.otro_proyecto.pk]
+        )
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        self.assertEqual(
+            [p['id_proyecto'] for p in respuesta.data['data']['proyectos']],
+            [self.otro_proyecto.pk],
+        )
+
+    def test_seguridad_exige_sesion(self):
+        self.client.force_authenticate(None)
+        for url in (URL_USUARIOS, '/security/roles/', '/security/rol-menus/'):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 401)

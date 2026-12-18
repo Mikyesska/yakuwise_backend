@@ -3,10 +3,33 @@ import unicodedata
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from django.core.mail import send_mail
+from django.db import transaction
 from rest_framework import serializers
+
+from apps.monitoring.alcance import (
+    ROL_ADMINISTRADOR,
+    es_administrador,
+    plantas_administradas,
+    plantas_visibles,
+    usuarios_gestionables,
+)
+from apps.monitoring.models import UsuarioPlanta
+from apps.project.models import Proyecto, UsuarioProyecto
 
 from ..models import Persona, Rol, Usuario, UsuarioRol
 from .serializers_persona import PersonaSerializer
+
+SOLO_SUPERADMIN_ADMINISTRADOR = (
+    'Solo el superadministrador puede dar el rol Administrador.'
+)
+SOLO_SUPERADMIN_PROYECTOS = 'Solo el superadministrador asigna proyectos.'
+PROYECTOS_SOLO_ADMINISTRADOR = 'Solo un usuario con rol Administrador tiene proyectos.'
+PLANTA_AJENA = 'Solo puede asignar plantas de los proyectos que administra.'
+PLANTA_REQUERIDA = 'Asigne al menos una planta.'
+USUARIO_AJENO = (
+    'Ya existe un usuario con ese documento en otro proyecto. '
+    'Pida al superadministrador que le asigne sus plantas.'
+)
 
 ERROR_CREDENCIALES_INVALIDAS = "Credenciales inválidas."
 MENSAJE_CREDENCIALES_ACCESO = "Tus credenciales de acceso son:"
@@ -21,6 +44,14 @@ class UsuarioSerializer(serializers.ModelSerializer):
         allow_empty=False,
     )
     roles = serializers.SerializerMethodField()
+    id_proyectos = serializers.ListField(
+        child=serializers.IntegerField(), write_only=True, required=False
+    )
+    id_plantas = serializers.ListField(
+        child=serializers.IntegerField(), write_only=True, required=False
+    )
+    proyectos = serializers.SerializerMethodField()
+    plantas = serializers.SerializerMethodField()
 
     class Meta:
         model = Usuario
@@ -32,6 +63,10 @@ class UsuarioSerializer(serializers.ModelSerializer):
             'persona',
             'id_roles',
             'roles',
+            'id_proyectos',
+            'proyectos',
+            'id_plantas',
+            'plantas',
             'bloqueado_hasta',
             'fecha_creacion',
             'fecha_modificacion',
@@ -55,6 +90,102 @@ class UsuarioSerializer(serializers.ModelSerializer):
                 }
             )
         return roles
+
+    @property
+    def _actor(self):
+        """Quien crea o edita al usuario."""
+        return self.context['request'].user
+
+    def get_proyectos(self, obj):
+        return [
+            {'id_proyecto': p.pk, 'nombre_proyecto': p.nombre_proyecto}
+            for p in Proyecto.objects.filter(administradores__id_usuario=obj).order_by(
+                'nombre_proyecto'
+            )
+        ]
+
+    def get_plantas(self, obj):
+        # Solo las que puede ver quien consulta
+        plantas = (
+            plantas_visibles(self._actor)
+            .filter(usuarios_asignados__id_usuario=obj)
+            .select_related('proyecto')
+            .order_by('nombre_planta')
+        )
+        return [
+            {
+                'id_planta': p.pk,
+                'nombre_planta': p.nombre_planta,
+                'nombre_proyecto': p.proyecto.nombre_proyecto,
+            }
+            for p in plantas
+        ]
+
+    def validate(self, attrs):
+        actor = self._actor
+        id_roles = attrs.get('id_roles')
+        if id_roles is None and self.instance is not None:
+            id_roles = list(
+                UsuarioRol.objects.filter(
+                    id_usuario=self.instance, estado=True
+                ).values_list('id_rol', flat=True)
+            )
+        sera_administrador = Rol.objects.filter(
+            pk__in=id_roles or [], nombre_rol=ROL_ADMINISTRADOR
+        ).exists()
+        errores = {}
+
+        if not actor.is_superuser:
+            if 'id_roles' in attrs and sera_administrador:
+                errores['id_roles'] = [SOLO_SUPERADMIN_ADMINISTRADOR]
+            if attrs.get('id_proyectos'):
+                errores['id_proyectos'] = [SOLO_SUPERADMIN_PROYECTOS]
+            if self.instance is None and not attrs.get('id_plantas'):
+                errores['id_plantas'] = [PLANTA_REQUERIDA]
+        elif attrs.get('id_proyectos') and not sera_administrador:
+            errores['id_proyectos'] = [PROYECTOS_SOLO_ADMINISTRADOR]
+
+        id_plantas = attrs.get('id_plantas')
+        if id_plantas:
+            propias = plantas_administradas(actor).filter(pk__in=id_plantas).count()
+            if propias != len(set(id_plantas)):
+                errores['id_plantas'] = [PLANTA_AJENA]
+        id_proyectos = attrs.get('id_proyectos')
+        if id_proyectos and Proyecto.objects.filter(pk__in=id_proyectos).count() != len(
+            set(id_proyectos)
+        ):
+            errores['id_proyectos'] = ['Alguno de los proyectos no existe.']
+
+        if errores:
+            raise serializers.ValidationError(errores)
+        return attrs
+
+    def _assign_acceso(self, usuario, id_proyectos, id_plantas):
+        """Guarda proyectos (solo superadmin) y plantas.
+
+        Un administrador solo cambia las plantas de sus proyectos: las que el
+        usuario tenga en otros proyectos se conservan.
+        """
+        actor = self._actor
+        if id_proyectos is not None and actor.is_superuser:
+            UsuarioProyecto.objects.filter(id_usuario=usuario).exclude(
+                id_proyecto__in=id_proyectos
+            ).delete()
+            for id_proyecto in id_proyectos:
+                UsuarioProyecto.objects.get_or_create(
+                    id_usuario=usuario, id_proyecto_id=id_proyecto
+                )
+        if not es_administrador(usuario):
+            # Sin el rol, los proyectos ya no le darían acceso a nada que administre
+            UsuarioProyecto.objects.filter(id_usuario=usuario).delete()
+        if id_plantas is not None:
+            UsuarioPlanta.objects.filter(
+                id_usuario=usuario, id_planta__in=plantas_administradas(actor)
+            ).exclude(id_planta__in=id_plantas).delete()
+            for id_planta in id_plantas:
+                UsuarioPlanta.objects.get_or_create(
+                    id_usuario=usuario, id_planta_id=id_planta
+                )
 
     def remove_accents(self, text):
         """Elimina tildes y acentos de un texto."""
@@ -162,9 +293,22 @@ class UsuarioSerializer(serializers.ModelSerializer):
             except Rol.DoesNotExist:
                 raise serializers.ValidationError(f"El rol con id {rol_id} no existe.")
 
+    @transaction.atomic
     def create(self, validated_data):
         persona_data = validated_data.pop('id_persona')
         id_roles = validated_data.pop('id_roles', None)
+        id_proyectos = validated_data.pop('id_proyectos', None)
+        id_plantas = validated_data.pop('id_plantas', None)
+
+        # Un administrador no puede tomar, con el mismo documento, a un usuario ajeno
+        usuario_existente = Usuario.objects.filter(
+            id_persona__id_tipo_documento=persona_data.get('id_tipo_documento'),
+            id_persona__numero_documento=persona_data.get('numero_documento'),
+        ).first()
+        if usuario_existente and not (
+            usuarios_gestionables(self._actor).filter(pk=usuario_existente.pk).exists()
+        ):
+            raise serializers.ValidationError({'persona': [USUARIO_AJENO]})
 
         # Obtener o crear persona
         persona = self._get_or_create_persona(persona_data)
@@ -173,6 +317,7 @@ class UsuarioSerializer(serializers.ModelSerializer):
         usuario_existente = Usuario.objects.filter(id_persona=persona).first()
         if usuario_existente:
             self._assign_roles(usuario_existente, id_roles)
+            self._assign_acceso(usuario_existente, id_proyectos, id_plantas)
             return usuario_existente
 
         # Generar username
@@ -192,17 +337,21 @@ class UsuarioSerializer(serializers.ModelSerializer):
             **validated_data,
         )
 
-        # Asignar roles
+        # Asignar roles, proyectos y plantas
         self._assign_roles(usuario, id_roles)
+        self._assign_acceso(usuario, id_proyectos, id_plantas)
 
         # Enviar email con las credenciales
         self.send_credentials_email(usuario, password)
 
         return usuario
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         persona_data = validated_data.pop('id_persona', None)
         id_roles = validated_data.pop('id_roles', None)
+        id_proyectos = validated_data.pop('id_proyectos', None)
+        id_plantas = validated_data.pop('id_plantas', None)
 
         # Actualizar campos del usuario
         for attr, value in validated_data.items():
@@ -216,5 +365,6 @@ class UsuarioSerializer(serializers.ModelSerializer):
         # Actualizar roles si se proporcionan
         if id_roles is not None:
             self._assign_roles(instance, id_roles)
+        self._assign_acceso(instance, id_proyectos, id_plantas)
 
         return instance

@@ -2,8 +2,10 @@
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, viewsets
 from rest_framework.authentication import SessionAuthentication, TokenAuthentication
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 
+from apps.monitoring.alcance import proyectos_administrados, proyectos_visibles
 from apps.security.views import CustomPagination
 
 from .models import Cliente, Contacto, Proyecto
@@ -89,3 +91,24 @@ class ProyectoViewSet(viewsets.ModelViewSet):
     authentication_classes = [TokenAuthentication, SessionAuthentication]
     permission_classes = [IsAuthenticated]
     pagination_class = CustomPagination
+
+    def get_queryset(self):
+        usuario = self.request.user
+        if self.request.method in ('GET', 'HEAD', 'OPTIONS'):
+            return super().get_queryset().filter(pk__in=proyectos_visibles(usuario))
+        return super().get_queryset().filter(pk__in=proyectos_administrados(usuario))
+
+    def perform_create(self, serializer):
+        self._solo_superadmin('crear')
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._solo_superadmin('eliminar')
+        instance.delete()
+
+    def _solo_superadmin(self, accion):
+        # Un proyecto nuevo no tendría administrador: lo crea quien los asigna
+        if not self.request.user.is_superuser:
+            raise PermissionDenied(
+                f'Solo el superadministrador puede {accion} proyectos.'
+            )

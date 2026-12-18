@@ -6,6 +6,7 @@ from threading import Thread
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
+from django.db.models import Q
 from django.template.loader import render_to_string
 
 from apps.security.models import Usuario
@@ -30,9 +31,13 @@ PIE = (
 )
 
 
-def responsables():
-    """Usuarios activos con el menú Anormalidades en alguno de sus roles."""
-    return (
+def responsables(planta=None):
+    """Usuarios activos con el menú Anormalidades en alguno de sus roles.
+
+    Con planta, solo los que la ven: el superadmin, los administradores de su
+    proyecto y quienes la tienen asignada.
+    """
+    usuarios = (
         Usuario.objects.filter(
             estado=True,
             usuariorol__estado=True,
@@ -43,6 +48,13 @@ def responsables():
         .select_related('id_persona')
         .distinct()
     )
+    if planta is not None:
+        usuarios = usuarios.filter(
+            Q(is_superuser=True)
+            | Q(plantas_asignadas__id_planta=planta)
+            | Q(proyectos_asignados__id_proyecto=planta.proyecto_id)
+        )
+    return usuarios
 
 
 def avisar(anormalidades):
@@ -58,16 +70,37 @@ def avisar(anormalidades):
         .con_detalle()
         .order_by('pk')
     )
-    usuarios = list(responsables())
+    # Cada quien recibe solo las de sus plantas
+    por_planta = {}
+    for anormalidad in anormalidades:
+        planta = _planta(anormalidad)
+        por_planta.setdefault(planta.pk, (planta, []))[1].append(anormalidad)
+    usuarios = {}
+    suyas = {}
+    for planta, de_la_planta in por_planta.values():
+        for usuario in responsables(planta):
+            usuarios[usuario.pk] = usuario
+            suyas.setdefault(usuario.pk, []).extend(de_la_planta)
     Notificacion.objects.bulk_create(
-        Notificacion(id_usuario=usuario, id_anormalidad=anormalidad)
-        for usuario in usuarios
-        for anormalidad in anormalidades
+        Notificacion(id_usuario=usuarios[pk], id_anormalidad=anormalidad)
+        for pk, lista in suyas.items()
+        for anormalidad in lista
     )
-    correos = _construir_correos(anormalidades, usuarios)
+    correos = {}
+    for pk, lista in suyas.items():
+        for correo in _construir_correos(
+            sorted(lista, key=lambda a: a.pk), [usuarios[pk]]
+        ):
+            correos.setdefault(correo.to[0].lower(), correo)
     if correos:
-        transaction.on_commit(lambda: _en_segundo_plano(correos))
+        pendientes = list(correos.values())
+        transaction.on_commit(lambda: _en_segundo_plano(pendientes))
     return len(usuarios)
+
+
+def _planta(anormalidad):
+    asignacion = anormalidad.id_monitoreo.id_parametro_punto_muestreo
+    return asignacion.id_punto_muestreo.id_etapa.id_planta
 
 
 def _medicion(anormalidad):

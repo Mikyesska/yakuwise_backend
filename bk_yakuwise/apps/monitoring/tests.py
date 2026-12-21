@@ -27,7 +27,7 @@ from apps.security.models import (
 
 from .avisos import enviar_correos
 from .excel import _nombre_hoja
-from .services import sincronizar_anormalidad
+from .services import registrar_accion, sincronizar_anormalidad
 from .models import (
     AccionCorrectiva,
     Actividad,
@@ -809,6 +809,50 @@ class CumplimientoTests(MonitoreoTestCase):
         self.assertNotIn(ajena.pk, [
             pl['id_planta'] for p in datos['proyectos'] for pl in p['plantas']
         ])
+
+    def test_gestion_de_anormalidades_del_periodo(self):
+        atendida = sincronizar_anormalidad(self.medir(self.manana, '9.3', dias_atras=1))
+        olvidada = sincronizar_anormalidad(self.medir(self.tarde, '9.1', dias_atras=1))
+        detectada = timezone.now() - timedelta(hours=10)
+        Anormalidad.objects.filter(pk__in=[atendida.pk, olvidada.pk]).update(
+            fecha_anormalidad=detectada
+        )
+        atendida.refresh_from_db()
+        registrar_accion(
+            atendida, 'Se ajustó la dosificación', detectada + timedelta(hours=2),
+            cerrar=True, usuario=self.supervisor,
+        )
+        Anormalidad.objects.filter(pk=atendida.pk).update(
+            fecha_cierre=detectada + timedelta(hours=4)
+        )
+
+        gestion = self.cumplimiento().data['gestion_anormalidades']
+        esperado = {
+            'detectadas': 2,
+            'pendientes': 1,
+            'en_atencion': 0,
+            'cerradas': 1,
+            'porcentaje_cerradas': 50.0,
+            'sin_acciones': 1,
+            'horas_primera_accion': 2.0,
+            'horas_cierre': 4.0,
+        }
+        self.assertEqual(gestion['resumen'], esperado)
+        (planta,) = gestion['plantas']
+        self.assertEqual(planta['id_planta'], self.planta.pk)
+        self.assertEqual(planta['detectadas'], 2)
+        listadas = {a['id_anormalidad']: a for a in gestion['anormalidades']}
+        self.assertEqual(set(listadas), {atendida.pk, olvidada.pk})
+        (accion,) = listadas[atendida.pk]['acciones']
+        self.assertEqual(accion['descripcion'], 'Se ajustó la dosificación')
+        self.assertEqual(listadas[olvidada.pk]['acciones'], [])
+
+    def test_gestion_solo_cuenta_las_detectadas_en_el_periodo(self):
+        sincronizar_anormalidad(self.medir(self.manana, '9.3', dias_atras=40))
+        Anormalidad.objects.update(fecha_anormalidad=timezone.now() - timedelta(days=40))
+        gestion = self.cumplimiento().data['gestion_anormalidades']
+        self.assertEqual(gestion['resumen']['detectadas'], 0)
+        self.assertEqual(gestion['anormalidades'], [])
 
     def test_valida_fechas_y_acceso(self):
         self.assertEqual(self.cumplimiento(desde='ayer').status_code, 400)

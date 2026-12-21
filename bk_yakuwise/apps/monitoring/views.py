@@ -84,6 +84,7 @@ from .services import (
     DIAS_TENDENCIA_MAXIMO,
     construir_jornada,
     construir_cumplimiento,
+    construir_gestion_anormalidades,
     construir_tendencias,
     corregir_medicion,
     puede_corregir,
@@ -1090,9 +1091,14 @@ class CumplimientoViewSet(viewsets.ViewSet):
             return TendenciaViewSet._error(
                 f'Elija un periodo de hasta {DIAS_TENDENCIA_MAXIMO} días.'
             )
-        return Response(
-            construir_cumplimiento(plantas_visibles(request.user), desde, hasta)
-        )
+        plantas = plantas_visibles(request.user)
+        datos = construir_cumplimiento(plantas, desde, hasta)
+        gestion, anormalidades = construir_gestion_anormalidades(plantas, desde, hasta)
+        gestion['anormalidades'] = AnormalidadSerializer(
+            anormalidades, many=True, context={'request': request}
+        ).data
+        datos['gestion_anormalidades'] = gestion
+        return Response(datos)
 
 
 class TipoActividadViewSet(viewsets.ModelViewSet):

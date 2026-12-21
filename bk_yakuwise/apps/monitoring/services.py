@@ -698,3 +698,96 @@ def construir_cumplimiento(plantas, desde, hasta):
             for g in proyectos.values()
         ],
     }
+
+
+# Cuántas anormalidades del periodo se listan con su detalle (las más recientes)
+ANORMALIDADES_LISTADAS = 100
+
+
+def _horas(inicio, fin):
+    return (fin - inicio).total_seconds() / 3600
+
+
+def _promedio(valores):
+    return round(sum(valores) / len(valores), 1) if valores else None
+
+
+def _indicadores_gestion(conteo):
+    detectadas = conteo.get('detectadas', 0)
+    cerradas = conteo.get('cerradas', 0)
+    return {
+        'detectadas': detectadas,
+        'pendientes': conteo.get('pendientes', 0),
+        'en_atencion': conteo.get('en_atencion', 0),
+        'cerradas': cerradas,
+        'porcentaje_cerradas': round(cerradas * 100 / detectadas, 1) if detectadas else None,
+        'sin_acciones': conteo.get('sin_acciones', 0),
+        'horas_primera_accion': _promedio(conteo.get('respuestas', [])),
+        'horas_cierre': _promedio(conteo.get('cierres', [])),
+    }
+
+
+def construir_gestion_anormalidades(plantas, desde, hasta):
+    """Cómo se gestionaron las anormalidades detectadas en el periodo (vista de Gerencia).
+
+    Cuenta por estado actual, cuántas siguen sin ninguna acción, y los tiempos
+    promedio hasta la primera acción y hasta el cierre. Devuelve los indicadores
+    totales y por planta, y las anormalidades más recientes para listarlas.
+    """
+    ruta_planta = (
+        'id_monitoreo__id_parametro_punto_muestreo__id_punto_muestreo__id_etapa__id_planta'
+    )
+    anormalidades = list(
+        Anormalidad.objects.con_detalle()
+        .filter(
+            fecha_anormalidad__date__range=(desde, hasta),
+            **{f'{ruta_planta}__in': plantas.filter(estado=True)},
+        )
+        .prefetch_related('accioncorrectiva_set__id_usuario__id_persona')
+        .order_by('-fecha_anormalidad')
+    )
+
+    total = {}
+    por_planta = {}
+    estados = {
+        Anormalidad.Estado.PENDIENTE: 'pendientes',
+        Anormalidad.Estado.EN_ATENCION: 'en_atencion',
+        Anormalidad.Estado.CERRADA: 'cerradas',
+    }
+    for anormalidad in anormalidades:
+        planta = anormalidad.id_monitoreo.id_parametro_punto_muestreo.id_punto_muestreo.id_etapa.id_planta
+        grupo = por_planta.setdefault(planta.pk, {'planta': planta})
+        acciones = anormalidad.accioncorrectiva_set.all()
+        for conteo in (total, grupo):
+            conteo['detectadas'] = conteo.get('detectadas', 0) + 1
+            clave = estados[anormalidad.estado]
+            conteo[clave] = conteo.get(clave, 0) + 1
+            if acciones:
+                primera = min(a.fecha_accion_correctiva for a in acciones)
+                conteo.setdefault('respuestas', []).append(
+                    max(0, _horas(anormalidad.fecha_anormalidad, primera))
+                )
+            else:
+                conteo['sin_acciones'] = conteo.get('sin_acciones', 0) + 1
+            if anormalidad.estado == Anormalidad.Estado.CERRADA and anormalidad.fecha_cierre:
+                conteo.setdefault('cierres', []).append(
+                    max(0, _horas(anormalidad.fecha_anormalidad, anormalidad.fecha_cierre))
+                )
+
+    plantas_gestion = sorted(
+        (
+            {
+                'id_planta': g['planta'].pk,
+                'nombre_planta': g['planta'].nombre_planta,
+                'nombre_proyecto': g['planta'].proyecto.nombre_proyecto,
+                **_indicadores_gestion(g),
+            }
+            for g in por_planta.values()
+        ),
+        key=lambda p: (p['nombre_proyecto'], p['nombre_planta']),
+    )
+    return {
+        'resumen': _indicadores_gestion(total),
+        'plantas': plantas_gestion,
+        'total_listadas': min(len(anormalidades), ANORMALIDADES_LISTADAS),
+    }, anormalidades[:ANORMALIDADES_LISTADAS]

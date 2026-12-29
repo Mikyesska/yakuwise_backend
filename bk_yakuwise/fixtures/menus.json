@@ -45,7 +45,7 @@
       "nivel": 2,
       "orden": 1,
       "ruta": "/security/menus",
-      "nombre_menu": "Menus",
+      "nombre_menu": "Menús",
       "id_modulo": 1,
       "id_depende": 3,
       "estado": true
@@ -152,7 +152,7 @@
       "nombre_menu": "Tipos de error",
       "id_modulo": 3,
       "id_depende": null,
-      "estado": true
+      "estado": false
     }
   },
   {
@@ -175,7 +175,7 @@
       "nivel": 1,
       "orden": 7,
       "ruta": "/api/monitoreo/parametros",
-      "nombre_menu": "Parametros",
+      "nombre_menu": "Parámetros",
       "id_modulo": 3,
       "id_depende": null,
       "estado": true

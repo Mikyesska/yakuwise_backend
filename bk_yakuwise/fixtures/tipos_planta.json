@@ -19,7 +19,7 @@
     "model": "monitoring.tipoplanta",
     "pk": 3,
     "fields": {
-      "nombre_tipo_planta": "Planta de Desalinización",
+      "nombre_tipo_planta": "Planta de Tratamiento de Aguas Industriales",
       "estado": true
     }
   },

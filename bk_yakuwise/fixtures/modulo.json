@@ -19,7 +19,7 @@
     "model": "security.modulo",
     "pk": 3,
     "fields": {
-      "nombre_modulo": "MONITOREO DE PARAMETROS",
+      "nombre_modulo": "MONITOREO DE PARÁMETROS",
       "estado": true
     }
   },

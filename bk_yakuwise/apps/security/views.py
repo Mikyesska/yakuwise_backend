@@ -102,7 +102,7 @@ class LoginView(APIView):
 
     def _get_modulos_with_menus(self, role_ids):
         """Obtiene los módulos con sus menús accesibles."""
-        modulos = Modulo.objects.filter(estado=True)
+        modulos = Modulo.objects.filter(estado=True).order_by('id_modulo')
         modulos_con_menus = []
 
         for modulo in modulos:
@@ -127,7 +127,7 @@ class LoginView(APIView):
 
     def _get_all_modulos_with_all_menus(self):
         """Obtiene todos los módulos con todos sus menús."""
-        modulos = Modulo.objects.filter(estado=True)
+        modulos = Modulo.objects.filter(estado=True).order_by('id_modulo')
         modulos_con_menus = []
 
         for modulo in modulos:
@@ -285,7 +285,7 @@ class MeView(APIView):
 
     def _get_modulos_with_menus(self, role_ids):
         """Obtiene los módulos con sus menús accesibles."""
-        modulos = Modulo.objects.filter(estado=True)
+        modulos = Modulo.objects.filter(estado=True).order_by('id_modulo')
         modulos_con_menus = []
 
         for modulo in modulos:
@@ -310,7 +310,7 @@ class MeView(APIView):
 
     def _get_all_modulos_with_all_menus(self):
         """Obtiene todos los módulos con todos sus menús."""
-        modulos = Modulo.objects.filter(estado=True)
+        modulos = Modulo.objects.filter(estado=True).order_by('id_modulo')
         modulos_con_menus = []
 
         for modulo in modulos:
@@ -717,7 +717,7 @@ class RolViewSet(viewsets.ModelViewSet):
 
 
 class ModuloViewSet(viewsets.ModelViewSet):
-    queryset = Modulo.objects.all()
+    queryset = Modulo.objects.order_by('id_modulo')
     serializer_class = ModuloSerializer
     filter_backends = [
         DjangoFilterBackend,

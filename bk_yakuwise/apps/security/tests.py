@@ -13,7 +13,15 @@ from rest_framework.test import APITestCase
 from apps.monitoring.models import Planta, TipoPlanta, UsuarioPlanta
 from apps.project.models import Cliente, Proyecto
 
-from .models import Persona, Rol, TipoDocumento, Usuario, UsuarioRol
+from .models import (
+    Menus,
+    Modulo,
+    Persona,
+    Rol,
+    TipoDocumento,
+    Usuario,
+    UsuarioRol,
+)
 
 URL_PERFIL = '/security/perfil/'
 URL_FOTO = URL_PERFIL + 'foto/'
@@ -297,3 +305,30 @@ class RestablecerPasswordTests(PerfilBase):
         self.assertEqual(self.restablecer(self.usuario).status_code, 200)
         self.usuario.refresh_from_db()
         self.assertFalse(self.usuario.check_password('clave'))
+
+
+class OrdenModulosTests(APITestCase):
+    def test_editar_un_modulo_no_cambia_el_orden_del_menu(self):
+        for nombre in ('SEGURIDAD', 'MONITOREO', 'SEGUIMIENTO'):
+            modulo = Modulo.objects.create(nombre_modulo=nombre, estado=True)
+            Menus.objects.create(
+                nivel=1,
+                orden=1,
+                ruta=f'/{nombre}',
+                nombre_menu=nombre,
+                id_modulo=modulo,
+                estado=True,
+            )
+        # PostgreSQL devuelve al final la fila editada si no se pide un orden
+        Modulo.objects.filter(nombre_modulo='MONITOREO').update(
+            nombre_modulo='MONITOREO DE PARÁMETROS'
+        )
+        usuario = Usuario.objects.create_superuser('admin', 'admin@x.pe', 'clave')
+        self.client.force_authenticate(usuario)
+
+        modulos = self.client.get('/security/me/').json()['data']['modulos']
+
+        self.assertEqual(
+            [m['nombre_modulo'] for m in modulos],
+            ['SEGURIDAD', 'MONITOREO DE PARÁMETROS', 'SEGUIMIENTO'],
+        )

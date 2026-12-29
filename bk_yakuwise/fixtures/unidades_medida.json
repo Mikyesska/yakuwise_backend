@@ -88,5 +88,14 @@
       "abreviatura": "mL/L",
       "estado": true
     }
+  },
+  {
+    "model": "monitoring.unidadmedida",
+    "pk": 11,
+    "fields": {
+      "nombre_unidad_medida": "Mililitros por gramo",
+      "abreviatura": "mL/g",
+      "estado": true
+    }
   }
 ]

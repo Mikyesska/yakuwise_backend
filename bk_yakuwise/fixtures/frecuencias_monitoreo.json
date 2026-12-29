@@ -1,0 +1,35 @@
+[
+  {
+    "model": "monitoring.frecuenciamonitoreo",
+    "pk": 2,
+    "fields": {
+      "nombre_frecuencia": "DIARIA",
+      "abreviatura": "D",
+      "descripcion": "",
+      "dias_semana": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.frecuenciamonitoreo",
+    "pk": 3,
+    "fields": {
+      "nombre_frecuencia": "MARTES Y SÁBADO",
+      "abreviatura": "MYS",
+      "descripcion": "",
+      "dias_semana": [
+        2,
+        6
+      ],
+      "estado": true
+    }
+  }
+]

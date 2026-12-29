@@ -27,7 +27,7 @@
     "model": "monitoring.limiteparametro",
     "pk": 3,
     "fields": {
-      "id_parametro": 3,
+      "id_parametro": 11,
       "id_punto_muestreo": 1,
       "limite_inferior": null,
       "limite_superior": "560.00",
@@ -42,7 +42,7 @@
       "id_parametro": 5,
       "id_punto_muestreo": 1,
       "limite_inferior": null,
-      "limite_superior": "2500.00",
+      "limite_superior": "560.00",
       "id_norma": null,
       "estado": true
     }
@@ -51,7 +51,19 @@
     "model": "monitoring.limiteparametro",
     "pk": 5,
     "fields": {
-      "id_parametro": 6,
+      "id_parametro": 9,
+      "id_punto_muestreo": 1,
+      "limite_inferior": null,
+      "limite_superior": "2500.00",
+      "id_norma": null,
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.limiteparametro",
+    "pk": 6,
+    "fields": {
+      "id_parametro": 4,
       "id_punto_muestreo": 1,
       "limite_inferior": null,
       "limite_superior": "1320.00",
@@ -61,24 +73,12 @@
   },
   {
     "model": "monitoring.limiteparametro",
-    "pk": 6,
+    "pk": 7,
     "fields": {
       "id_parametro": 1,
       "id_punto_muestreo": 2,
       "limite_inferior": "6.50",
       "limite_superior": "8.50",
-      "id_norma": null,
-      "estado": true
-    }
-  },
-  {
-    "model": "monitoring.limiteparametro",
-    "pk": 7,
-    "fields": {
-      "id_parametro": 2,
-      "id_punto_muestreo": 2,
-      "limite_inferior": null,
-      "limite_superior": "35.00",
       "id_norma": null,
       "estado": true
     }
@@ -87,10 +87,10 @@
     "model": "monitoring.limiteparametro",
     "pk": 8,
     "fields": {
-      "id_parametro": 7,
+      "id_parametro": 2,
       "id_punto_muestreo": 2,
-      "limite_inferior": "1.50",
-      "limite_superior": "2.50",
+      "limite_inferior": null,
+      "limite_superior": "35.00",
       "id_norma": null,
       "estado": true
     }
@@ -99,10 +99,10 @@
     "model": "monitoring.limiteparametro",
     "pk": 9,
     "fields": {
-      "id_parametro": 9,
+      "id_parametro": 10,
       "id_punto_muestreo": 2,
-      "limite_inferior": "150.00",
-      "limite_superior": "300.00",
+      "limite_inferior": "1.50",
+      "limite_superior": "2.50",
       "id_norma": null,
       "estado": true
     }
@@ -110,6 +110,18 @@
   {
     "model": "monitoring.limiteparametro",
     "pk": 10,
+    "fields": {
+      "id_parametro": 16,
+      "id_punto_muestreo": 2,
+      "limite_inferior": "300.00",
+      "limite_superior": "600.00",
+      "id_norma": null,
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.limiteparametro",
+    "pk": 11,
     "fields": {
       "id_parametro": 1,
       "id_punto_muestreo": 3,
@@ -121,7 +133,7 @@
   },
   {
     "model": "monitoring.limiteparametro",
-    "pk": 11,
+    "pk": 12,
     "fields": {
       "id_parametro": 2,
       "id_punto_muestreo": 3,
@@ -133,9 +145,9 @@
   },
   {
     "model": "monitoring.limiteparametro",
-    "pk": 12,
+    "pk": 13,
     "fields": {
-      "id_parametro": 7,
+      "id_parametro": 10,
       "id_punto_muestreo": 3,
       "limite_inferior": "1.50",
       "limite_superior": "2.50",
@@ -145,11 +157,11 @@
   },
   {
     "model": "monitoring.limiteparametro",
-    "pk": 13,
+    "pk": 14,
     "fields": {
-      "id_parametro": 9,
+      "id_parametro": 16,
       "id_punto_muestreo": 3,
-      "limite_inferior": "200.00",
+      "limite_inferior": "300.00",
       "limite_superior": "600.00",
       "id_norma": null,
       "estado": true
@@ -157,7 +169,7 @@
   },
   {
     "model": "monitoring.limiteparametro",
-    "pk": 14,
+    "pk": 15,
     "fields": {
       "id_parametro": 1,
       "id_punto_muestreo": 4,
@@ -169,7 +181,7 @@
   },
   {
     "model": "monitoring.limiteparametro",
-    "pk": 15,
+    "pk": 16,
     "fields": {
       "id_parametro": 2,
       "id_punto_muestreo": 4,
@@ -181,25 +193,13 @@
   },
   {
     "model": "monitoring.limiteparametro",
-    "pk": 16,
+    "pk": 17,
     "fields": {
-      "id_parametro": 3,
+      "id_parametro": 11,
       "id_punto_muestreo": 4,
       "limite_inferior": null,
       "limite_superior": "60.00",
       "id_norma": null,
-      "estado": true
-    }
-  },
-  {
-    "model": "monitoring.limiteparametro",
-    "pk": 17,
-    "fields": {
-      "id_parametro": 4,
-      "id_punto_muestreo": 4,
-      "limite_inferior": null,
-      "limite_superior": "150.00",
-      "id_norma": 2,
       "estado": true
     }
   },
@@ -210,8 +210,8 @@
       "id_parametro": 5,
       "id_punto_muestreo": 4,
       "limite_inferior": null,
-      "limite_superior": "2500.00",
-      "id_norma": 1,
+      "limite_superior": "50.00",
+      "id_norma": null,
       "estado": true
     }
   },
@@ -219,7 +219,31 @@
     "model": "monitoring.limiteparametro",
     "pk": 19,
     "fields": {
-      "id_parametro": 6,
+      "id_parametro": 9,
+      "id_punto_muestreo": 4,
+      "limite_inferior": null,
+      "limite_superior": "2500.00",
+      "id_norma": 1,
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.limiteparametro",
+    "pk": 20,
+    "fields": {
+      "id_parametro": 17,
+      "id_punto_muestreo": 4,
+      "limite_inferior": "0.50",
+      "limite_superior": "2.00",
+      "id_norma": null,
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.limiteparametro",
+    "pk": 21,
+    "fields": {
+      "id_parametro": 4,
       "id_punto_muestreo": 4,
       "limite_inferior": null,
       "limite_superior": "200.00",
@@ -229,24 +253,12 @@
   },
   {
     "model": "monitoring.limiteparametro",
-    "pk": 20,
+    "pk": 22,
     "fields": {
-      "id_parametro": 7,
+      "id_parametro": 10,
       "id_punto_muestreo": 4,
       "limite_inferior": "2.00",
       "limite_superior": "4.00",
-      "id_norma": null,
-      "estado": true
-    }
-  },
-  {
-    "model": "monitoring.limiteparametro",
-    "pk": 21,
-    "fields": {
-      "id_parametro": 8,
-      "id_punto_muestreo": 4,
-      "limite_inferior": null,
-      "limite_superior": "2.00",
       "id_norma": null,
       "estado": true
     }

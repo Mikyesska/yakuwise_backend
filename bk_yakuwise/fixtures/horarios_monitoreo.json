@@ -1,0 +1,35 @@
+[
+  {
+    "model": "monitoring.horariomonitoreo",
+    "pk": 2,
+    "fields": {
+      "nombre_horario": "Mañana",
+      "abreviatura_horario": "MAÑ",
+      "descripcion_horario": "",
+      "hora": "08:00:00",
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.horariomonitoreo",
+    "pk": 3,
+    "fields": {
+      "nombre_horario": "Tarde",
+      "abreviatura_horario": "TAR",
+      "descripcion_horario": "",
+      "hora": "14:00:00",
+      "estado": true
+    }
+  },
+  {
+    "model": "monitoring.horariomonitoreo",
+    "pk": 4,
+    "fields": {
+      "nombre_horario": "Noche",
+      "abreviatura_horario": "NOC",
+      "descripcion_horario": "",
+      "hora": "20:00:00",
+      "estado": true
+    }
+  }
+]

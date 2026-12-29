@@ -193,5 +193,31 @@
       "valor_minimo": "0",
       "valor_maximo": null
     }
+  },
+  {
+    "model": "monitoring.parametro",
+    "pk": 16,
+    "fields": {
+      "nombre_parametro": "Índice de Volumen de Lodos",
+      "abreviatura": "IVL",
+      "id_unidad_medida": 11,
+      "id_tipo_parametro": 1,
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
+    }
+  },
+  {
+    "model": "monitoring.parametro",
+    "pk": 17,
+    "fields": {
+      "nombre_parametro": "Cloro Residual",
+      "abreviatura": "Cl2",
+      "id_unidad_medida": 1,
+      "id_tipo_parametro": 2,
+      "estado": true,
+      "valor_minimo": "0",
+      "valor_maximo": null
+    }
   }
 ]

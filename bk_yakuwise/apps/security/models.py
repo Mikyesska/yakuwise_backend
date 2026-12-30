@@ -155,6 +155,13 @@ class Usuario(AbstractBaseUser):
     def __str__(self):
         return self.nombre_usuario
 
+    # Permisos que consulta el panel de administración de Django
+    def has_perm(self, perm, obj=None):
+        return self.estado and self.is_superuser
+
+    def has_module_perms(self, app_label):
+        return self.estado and self.is_superuser
+
     def get_foto_url(self, request):
         return url_foto(request, self.foto.name)
 
@@ -223,7 +230,7 @@ class UsuarioRol(models.Model):
         verbose_name_plural = "Usuarios y roles"
 
     def __str__(self):
-        return self.id_usuario_rol
+        return f'{self.id_usuario} – {self.id_rol}'
 
 
 # Modelo modulo
@@ -267,7 +274,7 @@ class Menus(models.Model):
         verbose_name_plural = "Menus"
 
     def __str__(self):
-        return self.id_menu
+        return self.nombre_menu
 
 
 # Modulo rol_menus
@@ -282,7 +289,7 @@ class RolMenus(models.Model):
         verbose_name_plural = "Roles y menus"
 
     def __str__(self):
-        return self.id_rol_menus
+        return f'{self.id_rol} – {self.id_menu}'
 
 
 @receiver(post_delete, sender=Usuario)

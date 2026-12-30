@@ -3,9 +3,11 @@ import tempfile
 from datetime import timedelta
 from io import BytesIO
 
+from django.contrib import admin
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
 from rest_framework.test import APITestCase
@@ -332,3 +334,41 @@ class OrdenModulosTests(APITestCase):
             [m['nombre_modulo'] for m in modulos],
             ['SEGURIDAD', 'MONITOREO DE PARÁMETROS', 'SEGUIMIENTO'],
         )
+
+
+class PanelAdminTests(APITestCase):
+    fixtures = [
+        'fixtures/rol.json',
+        'fixtures/tipo_documento.json',
+        'fixtures/modulo.json',
+        'fixtures/menus.json',
+        'fixtures/rolemenus.json',
+    ]
+
+    def entrar(self, **datos):
+        usuario = Usuario.objects.create_superuser('admin', 'a@x.pe', 'clave', **datos)
+        UsuarioRol.objects.create(
+            id_usuario=usuario, id_rol=Rol.objects.first(), estado=True
+        )
+        self.client.force_login(usuario)
+
+    def test_superusuario_abre_todas_las_pantallas(self):
+        self.entrar()
+        self.assertEqual(self.client.get('/admin/').status_code, 200)
+        for modelo in admin.site._registry:
+            base = f'admin:{modelo._meta.app_label}_{modelo._meta.model_name}'
+            with self.subTest(modelo=modelo.__name__):
+                for vista in ('changelist', 'add'):
+                    respuesta = self.client.get(reverse(f'{base}_{vista}'))
+                    self.assertEqual(respuesta.status_code, 200)
+                objeto = modelo._default_manager.first()
+                if objeto:
+                    respuesta = self.client.get(
+                        reverse(f'{base}_change', args=[objeto.pk])
+                    )
+                    self.assertEqual(respuesta.status_code, 200)
+
+    def test_superusuario_inactivo_no_ve_modelos(self):
+        self.entrar(estado=False)
+        respuesta = self.client.get(reverse('admin:security_rol_changelist'))
+        self.assertEqual(respuesta.status_code, 403)
